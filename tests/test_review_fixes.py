@@ -337,3 +337,177 @@ class TestSolarGeometry:
         assert 11 <= t_max_utc <= 12          # 12-13 h local (CET)
         assert 5 <= t_min_utc <= 7            # around sunrise (06:05 UTC)
         assert 4.0 < max(temps) - min(temps) < 8.0
+
+
+# ---------------------------------------------------------------------------
+# 3.1.28 round 2: fixes 1-8 and improvements A-E
+# ---------------------------------------------------------------------------
+
+class TestApparentTemperatureSteadman:
+    def test_cold_light_wind_humid(self):
+        """BoM AT at -4.7 °C, 76 %, 5 km/h ≈ -8.6 °C."""
+        from custom_components.local_weather_forecast.calculations import calculate_apparent_temperature
+        at = calculate_apparent_temperature(-4.7, humidity=76.0, wind_speed=5.0)
+        assert at == pytest.approx(-8.6, abs=0.2)
+
+    def test_wind_effect_full_strength(self):
+        from custom_components.local_weather_forecast.calculations import calculate_apparent_temperature
+        calm = calculate_apparent_temperature(10.0, humidity=60.0, wind_speed=0.0)
+        windy = calculate_apparent_temperature(10.0, humidity=60.0, wind_speed=36.0)  # 10 m/s
+        assert calm - windy == pytest.approx(7.0, abs=0.1)  # 0.70 °C per m/s
+
+
+class TestPressureTendencyAndSteps:
+    def _sensor(self):
+        from custom_components.local_weather_forecast.sensor import LocalForecastPressureChangeSensor
+        hass = Mock()
+        hass.states = Mock()
+        hass.states.get = Mock(return_value=None)
+        entry = Mock()
+        entry.data = {"pressure_sensor": "sensor.p", "pressure_type": "absolute", "elevation": 300}
+        entry.options = {}
+        entry.entry_id = "e"
+        s = LocalForecastPressureChangeSensor(hass, entry)
+        s.async_write_ha_state = Mock()
+        return s
+
+    @staticmethod
+    def _event(value):
+        st = Mock()
+        st.state = str(value)
+        st.attributes = {"unit_of_measurement": "hPa"}
+        ev = Mock()
+        ev.data = {"new_state": st}
+        return ev
+
+    def test_short_span_scaled_to_3h(self):
+        """+1 hPa within 90 minutes = +2 hPa / 3 h."""
+        s = self._sensor()
+        now = dt_util.utcnow()
+        s._history = [(now - timedelta(minutes=90), 980.0)]
+        s._handle_pressure_update(self._event(981.0))
+        assert s._state == pytest.approx(2.0, abs=0.05)
+
+    def test_confirmed_level_step_is_accepted(self):
+        s = self._sensor()
+        now = dt_util.utcnow()
+        s._history = [(now - timedelta(minutes=30), 1013.0)]
+        with patch("custom_components.local_weather_forecast.sensor.dt_util.utcnow") as mock_now:
+            for i, v in enumerate((900.0, 900.2, 900.1)):
+                mock_now.return_value = now + timedelta(minutes=6 * i)
+                s._handle_pressure_update(self._event(v))
+        assert s._history[-1][1] == pytest.approx(900.1)
+        assert s._state == 0.0
+
+    def test_single_spike_rejected(self):
+        s = self._sensor()
+        now = dt_util.utcnow()
+        s._history = [(now - timedelta(minutes=30), 1013.0)]
+        s._handle_pressure_update(self._event(900.0))
+        s._handle_pressure_update(self._event(1013.2))
+        assert all(abs(p - 1013) < 1 for _, p in s._history)
+
+
+class TestTemperatureImprovements:
+    def _f(self, **kw):
+        from custom_components.local_weather_forecast.combined_model import calculate_weather_aware_temperature
+        base = dict(current_temp=-4.7, forecast_code=0, current_hour=22, latitude=48.7,
+                    longitude=21.25, humidity=76.0, wind_speed=1.4, current_month=11)
+        base.update(kw)
+        return calculate_weather_aware_temperature(**base)
+
+    def test_falling_trend_cools_first_hours(self):
+        assert self._f(hour=2, temp_trend=-1.5) < self._f(hour=2, temp_trend=None) - 1.0
+
+    def test_nowcast_fades(self):
+        """The nowcast term saturates (2 h time constant), it does not grow linearly."""
+        d6 = self._f(hour=6, temp_trend=-1.5) - self._f(hour=6, temp_trend=None)
+        d12 = self._f(hour=12, temp_trend=-1.5) - self._f(hour=12, temp_trend=None)
+        assert abs(d12 - d6) < 0.5
+
+    def test_dewpoint_limits_night_cooling(self):
+        free = self._f(hour=6, temp_trend=-2.0, dewpoint=None)  # 04 UTC, before sunrise
+        limited = self._f(hour=6, temp_trend=-2.0, dewpoint=-5.5)
+        assert limited > free
+        assert limited > -5.5 - 1.5 - 1.0
+
+    def test_measured_cloud_only_steers_near_hours(self):
+        overcast_now = self._f(hour=1, temp_trend=None, cloud_cover=100.0)
+        clear_now = self._f(hour=1, temp_trend=None, cloud_cover=0.0)
+        far_overcast = self._f(hour=20, temp_trend=None, cloud_cover=100.0)
+        far_clear = self._f(hour=20, temp_trend=None, cloud_cover=0.0)
+        assert abs(far_overcast - far_clear) < abs(overcast_now - clear_now) + 0.5
+
+    def test_temperature_model_keeps_unknown_cloud_cover(self):
+        from custom_components.local_weather_forecast.forecast_calculator import TemperatureModel
+        m = TemperatureModel(current_temp=-4.0, change_rate_1h=0.0, humidity=85.0)
+        assert m.cloud_cover is None
+
+
+class TestForecastVerifier:
+    def _verifier(self):
+        from custom_components.local_weather_forecast.verification import ForecastVerifier
+        hass = MagicMock()
+        with patch("custom_components.local_weather_forecast.verification.Store") as store:
+            store.return_value.async_delay_save = Mock()
+            v = ForecastVerifier(hass, "e")
+        return v
+
+    def test_learns_and_corrects_bias(self):
+        v = self._verifier()
+        base = datetime(2026, 11, 20, 0, 0, tzinfo=timezone.utc)
+        # 14 days: the formulas are always 2 °C too warm 3 h ahead
+        for day in range(14):
+            issue = base + timedelta(days=day)
+            target = issue + timedelta(hours=3)
+            v.record("enhanced", [{"datetime": target.isoformat(), "temperature": 5.0}], now=issue)
+            v.verify("enhanced", 3.0, now=target + timedelta(minutes=2))
+        corr = v.correction("enhanced", 3, base + timedelta(days=20, hours=3))
+        assert -2.0 < corr < -1.0          # shrunk towards 0 but clearly negative
+        assert v.correction("zambretti", 3, base + timedelta(hours=3)) == 0.0  # per model
+        summary = v.summary("enhanced")
+        assert summary["samples"] == 14
+        assert summary["mean_error"] == pytest.approx(-2.0, abs=0.01)
+
+    def test_records_once_per_hour_and_needs_min_samples(self):
+        v = self._verifier()
+        now = datetime(2026, 11, 20, 10, 5, tzinfo=timezone.utc)
+        fc = [{"datetime": (now.replace(minute=0) + timedelta(hours=1)).isoformat(), "temperature": 1.0}]
+        assert v.record("enhanced", fc, now=now) is True
+        assert v.record("enhanced", fc, now=now + timedelta(minutes=20)) is False
+        assert v.correction("enhanced", 1, now + timedelta(hours=1)) == 0.0
+
+    def test_generator_applies_correction_and_keeps_raw(self):
+        from custom_components.local_weather_forecast.forecast_calculator import HourlyForecastGenerator
+        gen = HourlyForecastGenerator.__new__(HourlyForecastGenerator)
+        hour0 = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+        raw = [{"datetime": (hour0 + timedelta(hours=h)).isoformat(), "temperature": 1.0,
+                "native_temperature": 1.0} for h in range(3)]
+        gen._generate_raw = lambda hours_count, interval_hours: [dict(r) for r in raw]
+        gen.temperature_correction = lambda lead, target: -0.5 if lead >= 1 else 0.0
+        out = gen.generate(2, 1)
+        assert out[0]["temperature"] == 1.0 and "raw_temperature" not in out[0]
+        assert out[1]["temperature"] == 0.5 and out[1]["raw_temperature"] == 1.0
+
+
+class TestDailyClimatology:
+    def test_days_two_three_pulled_to_station_climate(self):
+        from custom_components.local_weather_forecast.forecast_calculator import DailyForecastGenerator
+        hourly = MagicMock()
+        hourly.temperature_model = Mock(current_temp=0.0, cloud_cover=None, humidity=80.0)
+        hourly.longitude = 21.25
+        hourly.latitude = 48.7
+        hourly.wind_speed = 1.0
+        start = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+        hourly.generate.return_value = [
+            {"datetime": (start + timedelta(hours=h)).isoformat(),
+             "temperature": -5.0 if (h % 24) < 12 else -1.0,
+             "condition": "sunny", "precipitation_probability": 0}
+            for h in range(80)
+        ]
+        plain = DailyForecastGenerator(hourly).generate(3)
+        clim = DailyForecastGenerator(hourly, climatology=(4.0, -2.0)).generate(3)
+        assert clim[0]["temperature"] == plain[0]["temperature"]          # today unchanged
+        assert clim[2]["temperature"] > plain[2]["temperature"]           # pulled up to 4.0
+        assert (clim[2]["temperature"] - plain[2]["temperature"]
+                > clim[1]["temperature"] - plain[1]["temperature"])

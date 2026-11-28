@@ -108,63 +108,6 @@ class TestTemperatureModel:
         assert model.current_temp == 20.0
         assert model.change_rate_1h == 0.5
 
-    def test_predict_zero_hours(self):
-        """Test prediction at current time (0 hours)."""
-        model = TemperatureModel(current_temp=20.0, change_rate_1h=0.5)
-
-        assert model.predict(0) == 20.0
-
-    def test_predict_with_trend(self):
-        """Test prediction with warming trend."""
-        from unittest.mock import patch
-        # Fix time to morning so diurnal cycle supports warming
-        with patch('custom_components.local_weather_forecast.forecast_calculator.datetime') as mock_dt:
-            mock_dt.now.return_value = datetime(2025, 7, 15, 8, 0)
-            mock_dt.side_effect = lambda *args, **kw: datetime(*args, **kw)
-            model = TemperatureModel(
-                current_temp=15.0,
-                change_rate_1h=1.0
-            )
-
-            # After 2 hours: should be warmer (with decay)
-            result = model.predict(2)
-            assert result > 15.0
-            assert result < 25.0  # Trend + diurnal warming during morning
-
-    def test_predict_diurnal_cycle(self):
-        """Test diurnal cycle component."""
-        model_morning = TemperatureModel(
-            current_temp=10.0,
-            change_rate_1h=0.0
-        )
-
-        # Predict to 8 hours later - temperature should change due to diurnal cycle
-        result_afternoon = model_morning.predict(8)
-        # Should be within reasonable range (not exact due to different solar position models)
-        assert -5.0 <= result_afternoon <= 25.0
-
-    def test_predict_max_change_limit(self):
-        """Test maximum change limit (±12°C per 24h)."""
-        model = TemperatureModel(
-            current_temp=20.0,
-            change_rate_1h=2.0  # Very strong warming
-        )
-
-        result = model.predict(24)
-
-        # Change should be limited to ~12°C
-        assert abs(result - 20.0) <= 12.5
-
-
-    def test_predict_multi_day(self):
-        """Test prediction for multiple days."""
-        model = TemperatureModel(current_temp=20.0, change_rate_1h=0.5)
-
-        # After 48 hours
-        result = model.predict(48)
-
-        # Should still be within reasonable range
-        assert -10 <= result <= 50
 
 
 class TestHourlyForecastGenerator:

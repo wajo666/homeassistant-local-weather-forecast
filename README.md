@@ -18,6 +18,8 @@ Get accurate 3-day weather forecasts using only your local sensors. No cloud ser
 - 📅 **3-Day Forecast** - Hourly (24h) + Daily (3 days)
 - 🌍 **Multi-language** - Auto-detects Home Assistant UI language (EN, DE, SK, IT, EL)
 - 🔄 **Auto Unit Conversion** - Use any units (°F, inHg, mph, km/h, etc.)
+- 🌡️ **Realistic Temperature Curve** - Sunrise, sunset and solar noon calculated for your location (any country, both hemispheres)
+- 🧠 **Self-Calibrating** - Learns the forecast error of your own station and corrects future forecasts (no external data)
 - 🎨 **Easy Setup** - Modern UI configuration (no YAML)
 
 ---
@@ -434,6 +436,46 @@ Result: WINDY 💨 (wind override of cloudiness condition)
 
 ---
 
+## 🌡️ Temperature Forecast
+
+The hourly and daily temperature forecast is calculated from formulas and your
+own sensors only — the same way for all three forecast models (Zambretti,
+Negretti & Zambra, Enhanced):
+
+| Component | How it works |
+|-----------|--------------|
+| **Daily curve** | Solar geometry for your latitude/longitude and date (declination, equation of time). Minimum at sunrise, maximum 1–2.5 h after solar noon, fast cooling after sunset that slows towards morning (Parton & Logan model). |
+| **Day/night range** | Typical range from the noon sun height (≈4 °C mid-latitude winter, ≈7 °C summer), scaled by sky cover, humidity and wind: clear calm nights cool much more than cloudy windy ones. |
+| **Sky cover** | Measured by the solar radiation sensor for the next hours, then taken from the forecast model. |
+| **Nowcast** | The part of the measured 1-hour trend that the daily curve does not explain (front, clouds arriving or clearing) steers the first 2–3 hours. |
+| **Dew point limit** | At night the temperature is not forecast much below the dew point (dew/frost/fog release heat). |
+| **Fine-weather tendency** | High pressure warms in summer but cools in winter (low sun cannot balance the night-time heat loss). |
+| **Days 2–3** | Gradually pulled towards the mean daily max/min of your station's last 14 days (Home Assistant long-term statistics), because pressure-based forecasts lose skill beyond ~24 h. |
+
+### 🧠 Forecast Verification (Self-Calibration)
+
+Every hour the integration stores its hourly temperature forecast and later
+compares it with the measured temperature. The mean error is learned per lead
+time (1–3 h, 4–6 h, 7–12 h, 13–24 h) and hour of day, and subtracted from new
+forecasts once enough samples exist (≈10 per bucket, i.e. after a few days).
+This adapts the forecast to your microclimate and sensor placement. Statistics
+are kept per forecast model and survive restarts.
+
+Weather entity attributes:
+
+| Attribute | Meaning |
+|-----------|---------|
+| `forecast_mae` | Mean absolute error of the shown forecast (°C) |
+| `forecast_mae_uncorrected` | Same, before the learned correction |
+| `forecast_mean_error` | Average bias of the formulas (+ = forecast too cold) |
+| `forecast_verification_samples` | Number of verified predictions |
+| `station_mean_max_14d`, `station_mean_min_14d` | Station climate used for days 2–3 |
+
+`sensor.local_forecast_enhanced` → `accuracy_estimate` shows the measured
+accuracy (e.g. `±1.2 °C`) once 48 predictions were verified.
+
+---
+
 ## 🚀 Installation
 
 ### Via HACS (Recommended)
@@ -494,7 +536,7 @@ Go to **Settings** → **Integrations** → **Local Weather Forecast** → **Con
 | `sensor.local_forecast` | Base forecast text with all attributes |
 | `sensor.local_forecast_enhanced` | Enhanced forecast with fog/snow/frost/storm detection |
 | `sensor.local_forecast_rain_probability` | Precipitation probability (0-100%) with dynamic icon (rain/snow) |
-| `weather.local_weather_forecast_weather` | Weather entity (for weather cards) |
+| `weather.local_weather_forecast_weather` | Weather entity (for weather cards); forecasts update live in cards |
 
 ### Supporting Sensors
 
@@ -502,10 +544,18 @@ Go to **Settings** → **Integrations** → **Local Weather Forecast** → **Con
 |--------|-------------|
 | `sensor.local_forecast_pressure` | Current sea level pressure (hPa) |
 | `sensor.local_forecast_temperature` | Current temperature (°C) |
-| `sensor.local_forecast_pressurechange` | 3-hour pressure trend (hPa) |
+| `sensor.local_forecast_pressurechange` | 3-hour pressure trend (hPa, scaled to 3 h when less history is available) |
 | `sensor.local_forecast_temperaturechange` | 1-hour temperature trend (°C) |
 | `sensor.local_forecast_zambretti_detail` | Zambretti forecast details |
 | `sensor.local_forecast_neg_zam_detail` | Negretti-Zambra forecast details |
+
+> **Note:** Only one Local Weather Forecast instance can be configured.
+> Entities can be renamed in the UI; the integration follows the new entity IDs.
+>
+> **Feels-like temperature** (`apparent_temperature`, `feels_like`) uses the
+> Australian BoM / Steadman apparent temperature (same definition as e.g.
+> Open-Meteo); in cold, humid or windy weather it is several degrees below the
+> air temperature.
 
 ---
 
@@ -550,10 +600,12 @@ More examples in **[WEATHER_CARDS.md](WEATHER_CARDS.md)**
 ### Forecast Seems Inaccurate
 
 **Try:**
-1. Change forecast model (Enhanced → Zambretti or vice versa)
-2. Add more optional sensors (humidity, wind, solar)
-3. Verify pressure sensor calibration
-4. Check elevation setting is correct
+1. Give the self-calibration a few days (see `forecast_verification_samples` on the weather entity)
+2. Check that HA's location (latitude/longitude) is correct — the daily temperature curve is calculated from it
+3. Change forecast model (Enhanced → Zambretti or vice versa)
+4. Add more optional sensors (humidity, wind, solar)
+5. Verify pressure sensor calibration
+6. Check elevation setting is correct
 
 ### Rain/Snow Not Detected
 

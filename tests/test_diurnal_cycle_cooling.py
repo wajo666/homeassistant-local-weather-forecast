@@ -122,7 +122,7 @@ def test_full_day_cycle_feb():
 def test_full_day_cycle_july():
     """Test complete 24h cycle in July (summer) - larger amplitude."""
     current_temp = 18.0
-    temp_trend = 0.0
+    temp_trend = None  # unknown → no nowcast term
     forecast_code = 2  # Sunny
     current_hour = 6  # 6am - near minimum
     

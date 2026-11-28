@@ -4,7 +4,6 @@ from datetime import datetime
 from custom_components.local_weather_forecast.combined_model import (
     calculate_weather_aware_temperature,
     _get_weather_temperature_adjustment,
-    _get_diurnal_amplitude,
     _get_sun_angle_factor,
 )
 
@@ -97,7 +96,7 @@ class TestWeatherAwareTemperature:
         temp_afternoon = calculate_weather_aware_temperature(
             hour=6,
             current_temp=15.0,
-            temp_trend=0.0,
+            temp_trend=None,  # unknown trend → pure diurnal cycle
             forecast_code=10,
             current_hour=8,
             latitude=48.72,
@@ -224,32 +223,6 @@ class TestWeatherAdjustments:
         # Dynamic formula: -0.015 * cloud_cover
         # 80% clouds = -1.2°C cooling
         assert -1.5 <= adj <= -1.0  # Strong cooling with high cloud cover
-
-
-class TestDiurnalAmplitude:
-    """Test seasonal diurnal amplitude."""
-    
-    def test_summer_larger_amplitude(self):
-        """Test summer has larger temperature swings."""
-        summer = _get_diurnal_amplitude(current_month=7)  # July
-        winter = _get_diurnal_amplitude(current_month=1)  # January
-        assert summer > winter
-    
-    def test_amplitude_ranges(self):
-        """Test amplitude is within realistic range."""
-        for month in range(1, 13):
-            amp = _get_diurnal_amplitude(current_month=month)
-            assert 2.0 <= amp <= 10.0
-    
-    def test_spring_autumn_medium(self):
-        """Test spring/autumn have medium amplitudes."""
-        spring = _get_diurnal_amplitude(current_month=4)  # April
-        autumn = _get_diurnal_amplitude(current_month=9)  # September
-        summer = _get_diurnal_amplitude(current_month=7)  # July
-        winter = _get_diurnal_amplitude(current_month=1)  # January
-        
-        assert winter < spring < summer
-        assert winter < autumn < summer
 
 
 class TestSunAngleFactor:

@@ -85,8 +85,8 @@ def get_persistence_confidence(hours_ahead: int) -> float:
 def get_current_condition_code(
     temperature: float,
     pressure: float,
-    humidity: float,
-    dewpoint: float,
+    humidity: Optional[float],
+    dewpoint: Optional[float],
     weather_condition: Optional[str] = None
 ) -> int:
     """Determine current unified condition code from sensor data.

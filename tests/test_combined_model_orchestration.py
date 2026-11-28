@@ -4,7 +4,6 @@ import pytest
 from datetime import datetime, timezone, timedelta
 from custom_components.local_weather_forecast.combined_model import (
     generate_enhanced_hourly_forecast,
-    calculate_temperature_at_hour,
 )
 
 
@@ -236,53 +235,6 @@ class TestGenerateEnhancedHourlyForecast:
             assert forecast["temperature"] is not None
             assert forecast["pressure"] is not None
             assert forecast["condition_code"] is not None
-
-
-class TestCalculateTemperatureAtHour:
-    """Test calculate_temperature_at_hour() function."""
-    
-    def test_no_trend(self):
-        """Test temperature calculation with no trend."""
-        temp = calculate_temperature_at_hour(
-            hour=5,
-            current_temp=20.0,
-            temp_trend=0.0
-        )
-        
-        assert temp == 20.0
-    
-    def test_warming_trend(self):
-        """Test temperature calculation with warming trend."""
-        temp = calculate_temperature_at_hour(
-            hour=4,
-            current_temp=15.0,
-            temp_trend=0.5
-        )
-        
-        # Should increase: 15 + (0.5 * 4) = 17°C
-        assert temp == 17.0
-    
-    def test_cooling_trend(self):
-        """Test temperature calculation with cooling trend."""
-        temp = calculate_temperature_at_hour(
-            hour=3,
-            current_temp=25.0,
-            temp_trend=-1.0
-        )
-        
-        # Should decrease: 25 + (-1.0 * 3) = 22°C
-        assert temp == 22.0
-    
-    def test_hour_zero(self):
-        """Test temperature at hour 0 (current)."""
-        temp = calculate_temperature_at_hour(
-            hour=0,
-            current_temp=18.5,
-            temp_trend=0.3
-        )
-        
-        # Should be current temperature
-        assert temp == 18.5
 
 
 class TestWeatherAwareTemperatureIntegration:

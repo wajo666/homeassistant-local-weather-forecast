@@ -7,6 +7,52 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
+## [3.1.28] - 2026-11-28
+
+### Fixed
+- **Temperature curve shifted by hours** — solar noon was calculated as `12 + longitude/15` UTC (wrong sign); at 21° E the daily maximum was forecast ~16–17 h local time instead of 12–13 h, and west of Greenwich it was shifted early. Sunrise was a fixed "solar noon − 6 h" in every season
+- **Short-term temperature forecast far too cold** (`forecast_temp_short`, e.g. −11 °C three hours after −4.4 °C): it read a non-existent attribute (always forecast code 13 = unsettled), subtracted a lapse-rate correction from the station temperature, and applied wind chill / heat index to the air temperature
+- **Wind read in the wrong unit after restarts** — the history fallback skipped unit conversion (a km/h sensor was read as m/s), which caused false frost/stability changes; it also queried the recorder with naive local times
+- **Weather cards showed stale forecasts** — the weather entity never pushed forecast updates to subscribed cards (`async_update_listeners`); now after sensor changes and every 10 minutes
+- **Daily forecast used UTC days** — hours are now grouped by local calendar day and local daytime
+- **Humidity-based cloud estimate treated as a measurement** — without a cloud sensor the temperature model invented a cloud cover from humidity (or 50 %), so humid but clear winter nights were forecast as cloudy
+- **Missing humidity replaced by 70 %, dew point guessed as T − 3 °C** in the hourly forecast
+- **Pressure tendency not normalised to 3 h** (under-estimated right after startup)
+- **Spike filter could block forever** after a real level step (sensor replaced/recalibrated); 3 consistent readings now confirm a new level
+- **Feels-like temperature** claimed the Australian apparent temperature formula but used ad-hoc coefficients (wind had ~1/5 of its effect); now the real BoM/Steadman formula
+- **Storm risk never shown in the Enhanced text** — it was appended after the text was built
+- **Throttled updates were dropped** — a trailing update now always applies the latest values
+- **Daily/forecast apparent temperature** received wind in m/s instead of km/h
+- **Fog "night"** was a fixed 20:00–06:00; now based on the sun
+- **Fine-weather warming in winter** — clear anticyclones now cool in winter (low sun) and warm in summer
+- **Solar warming counted twice** on fine days (adjustment on top of the clear-sky amplitude)
+- Timezone-aware history timestamps (old naive timestamps are converted on restore)
+
+### Added
+- **Solar geometry module** — sunrise, sunset, solar noon, day length and sun elevation for any location and both hemispheres; Parton–Logan daily temperature curve
+- **Day/night range from sun height, sky cover, humidity and wind** (replaces the northern-hemisphere month table)
+- **Nowcast** — the unexplained part of the measured temperature trend steers the first hours
+- **Dew point limit** for night-time cooling
+- **Forecast verification / self-calibration** — learns the station's forecast error per lead time and hour of day and corrects forecasts (per model, persistent); new weather attributes `forecast_mae`, `forecast_mae_uncorrected`, `forecast_mean_error`, `forecast_verification_samples`
+- **Days 2–3 regress towards the station's 14-day mean** daily max/min (`station_mean_max_14d`, `station_mean_min_14d`)
+- **Hourly pressure follows the 3 h tendency** (damped) instead of staying flat
+- Measured cloud cover (solar sensor) steers the near hours of the temperature forecast
+- Own entities are found via the entity registry, so renamed entities keep working
+- Brand icon in `brand/` (shown by Home Assistant)
+
+### Changed
+- **Convective storm risk** — marginal moisture (T 18–20 °C, Td 10–12 °C) counts only with falling pressure; fewer daily "storm possible" warnings
+- **`accuracy_estimate`** now shows the measured forecast error (e.g. `±1.2 °C`) instead of a fixed "~98%"
+- Hourly forecast points aligned to full hours
+- Only one config entry allowed (`single_config_entry`)
+- Pressure/temperature change history no longer written to the recorder database
+- `weather.condition` split into stage methods; weather forecast generation shared by daily and hourly forecasts
+
+### Removed
+- Duplicate `wind_gust` (m/s) weather attribute — use the standard `wind_gust_speed`
+- Unused second temperature model (`TemperatureModel.predict` and helpers), unused Zambretti condition mapping and deprecated helpers (~1000 lines)
+
+
 ## [3.1.27] - 2026-06-11
 
 ### Added

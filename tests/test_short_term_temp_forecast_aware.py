@@ -62,7 +62,7 @@ def test_short_term_temp_progression():
     print("\n📊 Short-Term Temperature Progression")
     
     current_temp = 8.0
-    temp_trend = 0.0  # No historical trend - pure forecast effect
+    temp_trend = None  # No historical trend - pure forecast effect
     current_hour = 9
     
     # Test at different time horizons

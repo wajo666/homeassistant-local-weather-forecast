@@ -68,7 +68,6 @@ from .zambretti import calculate_zambretti_forecast
 from .negretti_zambra import calculate_negretti_zambra_forecast
 from .calculations import (
     calculate_dewpoint,
-    calculate_rain_probability_enhanced,
     calculate_sea_level_pressure,
     get_atmosphere_stability,
     get_beaufort_number,
@@ -96,6 +95,10 @@ from .unit_conversion import UnitConverter
 from .entity_ids import resolve_entity_id
 
 _LOGGER = logging.getLogger(__name__)
+
+# Spike filter: readings needed (and minimum time span) to accept a level step
+LEVEL_STEP_CONFIRMATIONS = 3
+LEVEL_STEP_MIN_SPAN = timedelta(minutes=10)
 
 
 async def async_setup_entry(
@@ -178,6 +181,26 @@ class LocalWeatherForecastEntity(RestoreEntity, SensorEntity):
         await update_coro()
         self.async_write_ha_state()
 
+    def _confirm_level_step(self, timestamp, value: float, tolerance: float) -> bool:
+        """Collect readings rejected as spikes; True once they confirm a new level.
+
+        A single far-off reading is a spike. LEVEL_STEP_CONFIRMATIONS readings
+        in a row that agree with each other (within ``tolerance``) and span at
+        least LEVEL_STEP_MIN_SPAN are a real step (sensor replaced, recalibrated,
+        unit changed). Without this the history stayed on the old level and
+        every new reading was rejected until Home Assistant was restarted.
+        """
+        candidates = getattr(self, "_step_candidates", [])
+        if candidates and abs(value - candidates[-1][1]) > tolerance:
+            candidates = []
+        candidates.append((timestamp, value))
+        self._step_candidates = candidates[-LEVEL_STEP_CONFIRMATIONS:]
+        if len(self._step_candidates) < LEVEL_STEP_CONFIRMATIONS:
+            return False
+        values = [v for _, v in self._step_candidates]
+        span = self._step_candidates[-1][0] - self._step_candidates[0][0]
+        return (max(values) - min(values)) <= tolerance and span >= LEVEL_STEP_MIN_SPAN
+
     async def async_will_remove_from_hass(self) -> None:
         """Cancel a pending trailing update when the entity is removed."""
         if self._pending_update_unsub is not None:
@@ -226,39 +249,6 @@ class LocalWeatherForecastEntity(RestoreEntity, SensorEntity):
             "model": "Zambretti Forecaster",
             "sw_version": VERSION,
         }
-
-    async def _wait_for_entity(
-        self,
-        entity_id: str,
-        timeout: int = 30,
-        retry_interval: float = 1.0
-    ) -> bool:
-        """
-        Wait for an entity to become available.
-
-        Args:
-            entity_id: Entity ID to wait for
-            timeout: Maximum seconds to wait
-            retry_interval: Seconds between checks
-
-        Returns:
-            True if entity became available, False if timeout
-        """
-        if not entity_id:
-            return False
-
-        elapsed = 0
-        while elapsed < timeout:
-            state = self.hass.states.get(entity_id)
-            if state and state.state not in ("unknown", "unavailable"):
-                _LOGGER.debug(f"Entity {entity_id} is now available (waited {elapsed}s)")
-                return True
-
-            await asyncio.sleep(retry_interval)
-            elapsed += retry_interval
-
-        _LOGGER.debug(f"Entity {entity_id} did not become available after {timeout}s")
-        return False
 
     async def _get_sensor_value(
         self,
@@ -628,6 +618,11 @@ class LocalForecastMainSensor(LocalWeatherForecastEntity):
                 wind_sensor_id, None, use_history=False, sensor_type="wind_speed"
             )
 
+        # Dew point (limits night cooling in the temperature model)
+        dewpoint = None
+        if humidity is not None and current_temp is not None:
+            dewpoint = calculate_dewpoint(current_temp, humidity)
+
         # Get location and hemisphere
         elevation = config.data.get(CONF_ELEVATION, DEFAULT_ELEVATION)
         hemisphere = config.data.get(CONF_HEMISPHERE, DEFAULT_HEMISPHERE)
@@ -663,7 +658,8 @@ class LocalForecastMainSensor(LocalWeatherForecastEntity):
                         cloud_cover=None,  # Will be estimated from humidity
                         solar_radiation=solar_radiation,
                         wind_speed=wind_speed,
-                        elevation=elevation
+                        elevation=elevation,
+                        dewpoint=dewpoint,
                     )
                     _LOGGER.debug(
                         f"Forecast-aware temp using first_time: {predicted_temp:.1f}°C "
@@ -703,7 +699,8 @@ class LocalForecastMainSensor(LocalWeatherForecastEntity):
                         cloud_cover=None,  # Will be estimated from humidity
                         solar_radiation=solar_radiation,
                         wind_speed=wind_speed,
-                        elevation=elevation
+                        elevation=elevation,
+                        dewpoint=dewpoint,
                     )
                     _LOGGER.debug(
                         f"Forecast-aware temp using second_time: {predicted_temp:.1f}°C "
@@ -980,6 +977,8 @@ class LocalForecastPressureChangeSensor(LocalWeatherForecastEntity):
         self._attr_icon = "mdi:trending-up"
         self._state = 0.0
         self._history = []
+        self._step_candidates = []  # readings far from history (possible level step)
+        self._time_span_min = None
 
         # Determine pressure source: track QFE (source sensor) when ABSOLUTE
         # to avoid temperature-dependent QNH conversion artifact at high elevations.
@@ -1102,11 +1101,23 @@ class LocalForecastPressureChangeSensor(LocalWeatherForecastEntity):
                     )
                     return
                 if self._history and abs(pressure - self._history[-1][1]) > PRESSURE_SPIKE_LIMIT:
+                    if self._confirm_level_step(timestamp, pressure, tolerance=1.0):
+                        _LOGGER.info(
+                            "PressureChange: accepted new pressure level %.1f hPa after %d "
+                            "consistent readings (previous %.1f) - sensor replaced/recalibrated",
+                            pressure, LEVEL_STEP_CONFIRMATIONS, self._history[-1][1],
+                        )
+                        self._history = list(self._step_candidates)
+                        self._step_candidates = []
+                        self._state = 0.0
+                        self.async_write_ha_state()
+                        return
                     _LOGGER.debug(
                         "PressureChange: Rejected reading %.1f hPa (reason: spike from previous %.1f)",
                         pressure, self._history[-1][1],
                     )
                     return
+                self._step_candidates = []
 
                 _LOGGER.debug(f"PressureChange: New pressure reading: {pressure} hPa at {timestamp}")
 
@@ -1148,9 +1159,16 @@ class LocalForecastPressureChangeSensor(LocalWeatherForecastEntity):
                     # WMO SYNOP group 5appp: P(now) - P(oldest in 3h window)
                     oldest = calc_data[0][1]
                     newest = calc_data[-1][1]
-                    self._state = round(newest - oldest, 2)
-
                     time_span = (calc_data[-1][0] - calc_data[0][0]).total_seconds() / 60.0
+                    change = newest - oldest
+                    # The tendency is defined per 3 hours. With a shorter
+                    # (e.g. right after startup) or longer span, scale it to
+                    # 3 h; below 60 min the span is too short to scale safely.
+                    if time_span >= 60.0:
+                        change *= 180.0 / time_span
+                    self._state = round(change, 2)
+                    self._time_span_min = round(time_span, 1)
+
                     _LOGGER.debug(
                         f"PressureChange: Calculated change = {self._state} hPa "
                         f"over {time_span:.1f} minutes ({len(calc_data)}/{len(self._history)} points, WMO simple diff)"
@@ -1181,6 +1199,7 @@ class LocalForecastPressureChangeSensor(LocalWeatherForecastEntity):
             "history_count": len(self._history),
             "oldest_reading": self._history[0][0].isoformat() if self._history else None,
             "newest_reading": self._history[-1][0].isoformat() if self._history else None,
+            "time_span_minutes": self._time_span_min,
         }
 
 
@@ -1205,6 +1224,8 @@ class LocalForecastTemperatureChangeSensor(LocalWeatherForecastEntity):
         self._attr_icon = "mdi:thermometer-lines"
         self._state = 0.0
         self._history = []
+        self._step_candidates = []  # readings far from history (possible level step)
+        self._time_span_min = None
 
     async def async_added_to_hass(self) -> None:
         """When entity is added to hass."""
@@ -1278,11 +1299,23 @@ class LocalForecastTemperatureChangeSensor(LocalWeatherForecastEntity):
                     )
                     return
                 if self._history and abs(temperature - self._history[-1][1]) > TEMPERATURE_SPIKE_LIMIT:
+                    if self._confirm_level_step(timestamp, temperature, tolerance=1.0):
+                        _LOGGER.info(
+                            "TemperatureChange: accepted new temperature level %.1f°C after %d "
+                            "consistent readings (previous %.1f)",
+                            temperature, LEVEL_STEP_CONFIRMATIONS, self._history[-1][1],
+                        )
+                        self._history = list(self._step_candidates)
+                        self._step_candidates = []
+                        self._state = 0.0
+                        self.async_write_ha_state()
+                        return
                     _LOGGER.debug(
                         "TemperatureChange: Rejected reading %.1f°C (reason: spike from previous %.1f)",
                         temperature, self._history[-1][1],
                     )
                     return
+                self._step_candidates = []
 
                 _LOGGER.debug(f"TemperatureChange: New temperature reading: {temperature}°C at {timestamp}")
 
@@ -2458,6 +2491,13 @@ class LocalForecastEnhancedSensor(LocalWeatherForecastEntity):
             )
 
         self._state = enhanced_text
+
+        accuracy_estimate = None
+        if weather_entity is not None:
+            mae = weather_entity.attributes.get("forecast_mae")
+            samples = weather_entity.attributes.get("forecast_verification_samples") or 0
+            if isinstance(mae, (int, float)) and samples >= 48:
+                accuracy_estimate = f"±{mae:.1f} °C"
         _LOGGER.debug(f"Enhanced: Setting state to: {enhanced_text}")
 
         # ✅ SIMPLIFIED: No more letter_code export - only forecast_number!
@@ -2492,7 +2532,10 @@ class LocalForecastEnhancedSensor(LocalWeatherForecastEntity):
             "wind_type": wind_type,
             "wind_beaufort_scale": wind_beaufort_number,
             "atmosphere_stability": get_atmosphere_stability_text(self.hass, atmosphere_stability),  # Translated
-            "accuracy_estimate": "~98%" if confidence in ["high", "very_high"] else "~94%",
+            # Measured accuracy of the temperature forecast (mean absolute
+            # error learned by forecast verification). Up to 3.1.27 this was a
+            # fixed "~98%"/"~94%" that was not based on any measurement.
+            "accuracy_estimate": accuracy_estimate,
         }
         # Note: Home Assistant automatically writes state after async_update() completes
 

@@ -486,8 +486,8 @@ def generate_enhanced_hourly_forecast(
             current_code = get_current_condition_code(
                 temperature=weather_data.get("temperature", 15.0),
                 pressure=weather_data.get("pressure", 1013.25),
-                humidity=weather_data.get("humidity", 70.0),
-                dewpoint=weather_data.get("dewpoint", 10.0),
+                humidity=weather_data.get("humidity"),
+                dewpoint=weather_data.get("dewpoint"),
                 weather_condition=weather_data.get("condition", "unknown")
             )
 
@@ -518,8 +518,8 @@ def generate_enhanced_hourly_forecast(
             current_code = get_current_condition_code(
                 temperature=weather_data.get("temperature", 15.0),
                 pressure=weather_data.get("pressure", 1013.25),
-                humidity=weather_data.get("humidity", 70.0),
-                dewpoint=weather_data.get("dewpoint", 10.0),
+                humidity=weather_data.get("humidity"),
+                dewpoint=weather_data.get("dewpoint"),
                 weather_condition=weather_data.get("condition", "unknown")
             )
 
@@ -551,8 +551,8 @@ def generate_enhanced_hourly_forecast(
             current_code = get_current_condition_code(
                 temperature=weather_data.get("temperature", 15.0),
                 pressure=weather_data.get("pressure", 1013.25),
-                humidity=weather_data.get("humidity", 70.0),
-                dewpoint=weather_data.get("dewpoint", 10.0),
+                humidity=weather_data.get("humidity"),
+                dewpoint=weather_data.get("dewpoint"),
                 weather_condition=weather_data.get("condition", "unknown")
             )
 
@@ -664,6 +664,7 @@ def generate_enhanced_hourly_forecast(
                 solar_radiation=weather_data.get("solar_radiation"),
                 current_month=start_time.month if start_time else None,
                 wind_speed=weather_data.get("wind_speed"),
+                dewpoint=weather_data.get("dewpoint"),
             ),
             "pressure": extrapolate_pressure(
                 weather_data.get("pressure", 1013.25),
@@ -675,28 +676,6 @@ def generate_enhanced_hourly_forecast(
         forecasts.append(forecast_dict)
 
     return forecasts
-
-
-def calculate_temperature_at_hour(
-    hour: int,
-    current_temp: float,
-    temp_trend: float = 0.0
-) -> float:
-    """Calculate temperature at future hour (simple linear model).
-
-    DEPRECATED: Use calculate_weather_aware_temperature() for better accuracy.
-
-    Args:
-        hour: Hours ahead (0-24)
-        current_temp: Current temperature in °C
-        temp_trend: Temperature trend in °C/hour
-
-    Returns:
-        Estimated temperature in °C
-    """
-    # Simple linear extrapolation
-    # Future: Use diurnal cycle model
-    return current_temp + (temp_trend * hour)
 
 
 def _get_forecast_temperature_bias(forecast_code: int) -> float:
@@ -760,6 +739,7 @@ def calculate_weather_aware_temperature(
     current_month: int | None = None,
     wind_speed: float | None = None,
     elevation: float | None = None,
+    dewpoint: float | None = None,
 ) -> float:
     """Calculate temperature with weather-aware adjustments.
 
@@ -771,26 +751,30 @@ def calculate_weather_aware_temperature(
     - Diurnal amplitude scaled by expected sky cover, humidity and wind
       (clear calm nights cool much more than cloudy windy ones)
 
-    Scientific basis:
-    - Numerical models (GFS, ECMWF) use physical equations, not point sensor extrapolation
-    - Local temperature trend is unreliable (microclimate, sensor errors, chaotic atmosphere)
-    - Forecast bias derived from pressure/weather patterns is more robust
+    - Nowcast: the part of the measured trend that the diurnal curve does not
+      explain (front, clouds arriving/clearing) is continued with a 2-hour
+      decay, so it steers the first hours and fades out afterwards
+    - Night minimum limited by the dew point (latent heat from dew/frost
+      formation stops the air cooling much below it)
+    - Measured cloud cover (solar sensor) steers the first hours, the
+      forecast code the later ones
 
     Args:
         hour: Hours ahead (0-24)
         current_temp: Current temperature in °C
-        temp_trend: IGNORED (kept for backward compatibility)
+        temp_trend: Measured temperature trend in °C/h (last hour)
         forecast_code: Forecast code (0-25) from unified mapping
         current_hour: Current hour of day (0-23)
         latitude: Location latitude (for sun calculations)
         longitude: Location longitude (for sun calculations)
         humidity: Relative humidity % (optional)
-        cloud_cover: Cloud cover % (optional)
+        cloud_cover: Currently measured cloud cover % (optional)
         solar_radiation: Solar radiation W/m² (optional)
         current_month: Current month (1-12) for seasonal amplitude (optional, defaults to current)
         wind_speed: Wind speed in m/s (optional, scales the diurnal amplitude)
         elevation: Ignored (kept for backward compatibility). The measured
             temperature already includes the station elevation.
+        dewpoint: Current dew point in °C (optional, limits night cooling)
 
     Returns:
         Predicted temperature in °C
@@ -871,15 +855,37 @@ def calculate_weather_aware_temperature(
     current_diurnal_pos = solar.diurnal_position(now_hour % 24, lat, lon, doy)
     future_diurnal_pos = solar.diurnal_position(future_hour_of_day, lat, lon, future_doy)
 
-    # Amplitude: typical range for the sun height, scaled by sky/humidity/wind
-    amplitude = solar.typical_diurnal_range(lat, doy) * get_diurnal_amplitude_factor(
-        forecast_code=forecast_code,
-        cloud_cover=cloud_cover,
-        humidity=humidity,
-        wind_speed=wind_speed,
+    # Amplitude: typical range for the sun height, scaled by sky/humidity/wind.
+    # Measured cloud cover describes the sky NOW; its weight fades with a
+    # 6-hour time constant in favour of the forecast code.
+    code_factor = get_diurnal_amplitude_factor(
+        forecast_code=forecast_code, humidity=humidity, wind_speed=wind_speed,
     )
+    if isinstance(cloud_cover, (int, float)):
+        measured_factor = get_diurnal_amplitude_factor(
+            cloud_cover=cloud_cover, humidity=humidity, wind_speed=wind_speed,
+        )
+        w_measured = math.exp(-hour / 6.0)
+        sky_factor = w_measured * measured_factor + (1.0 - w_measured) * code_factor
+    else:
+        sky_factor = code_factor
+    amplitude = solar.typical_diurnal_range(lat, doy) * sky_factor
 
     diurnal_change = amplitude * (future_diurnal_pos - current_diurnal_pos)
+
+    # ═══════════════════════════════════════
+    # 3b. NOWCAST: residual of the measured trend
+    # ═══════════════════════════════════════
+    # The measured trend includes the normal diurnal change. Only the part
+    # the curve does not explain (approaching front, clouds arriving or
+    # clearing) is extrapolated, decaying with a 2-hour time constant.
+    nowcast_change = 0.0
+    if isinstance(temp_trend, (int, float)):
+        prev_pos = solar.diurnal_position((now_hour - 1.0) % 24, lat, lon, doy)
+        expected_rate = amplitude * (current_diurnal_pos - prev_pos)  # °C/h
+        residual_rate = max(-2.0, min(2.0, float(temp_trend) - expected_rate))
+        tau = 2.0
+        nowcast_change = residual_rate * tau * (1.0 - math.exp(-hour / tau))
 
     future_solar_time = solar.solar_hour(future_hour_of_day, lon, future_doy)
     future_is_night = solar.solar_elevation_deg(lat, future_doy, future_solar_time) <= 0
@@ -920,7 +926,19 @@ def calculate_weather_aware_temperature(
     # ═══════════════════════════════════════
     # 7. COMBINE ALL COMPONENTS
     # ═══════════════════════════════════════
-    predicted = current_temp + trend_change + diurnal_change + weather_adjustment + humidity_effect
+    predicted = (current_temp + trend_change + diurnal_change + nowcast_change
+                 + weather_adjustment + humidity_effect)
+
+    # ═══════════════════════════════════════
+    # 6. DEW POINT LIMIT FOR NIGHT COOLING
+    # ═══════════════════════════════════════
+    # When the air cools to the dew point, dew/frost/fog form and release
+    # latent heat; screen temperature rarely falls more than ~1.5 °C below
+    # the evening dew point. Cooling beyond that is strongly damped.
+    if future_is_night and isinstance(dewpoint, (int, float)):
+        floor = float(dewpoint) - 1.5
+        if predicted < floor:
+            predicted = floor + (predicted - floor) * 0.3
 
     # Apply absolute limits
     predicted = max(-40.0, min(50.0, predicted))
@@ -928,33 +946,11 @@ def calculate_weather_aware_temperature(
     _LOGGER.debug(
         f"🌡️ Temperature h{hour}: {predicted:.1f}°C "
         f"(base={current_temp:.1f}, fcst_trend={trend_change:+.1f} [bias={forecast_bias:+.3f}°C/h], "
-        f"diurnal={diurnal_change:+.1f}, weather={weather_adjustment:+.1f}, "
+        f"diurnal={diurnal_change:+.1f}, nowcast={nowcast_change:+.1f}, weather={weather_adjustment:+.1f}, "
         f"amp={amplitude:.1f}, humid={humidity_effect:+.1f})"
     )
 
     return round(predicted, 1)
-
-
-def _get_diurnal_amplitude(current_month: int | None = None) -> float:
-    """Get typical diurnal temperature amplitude by season.
-
-    Returns:
-        Amplitude in °C (half of daily range)
-    """
-    if current_month is None:
-        from datetime import datetime, timezone
-        current_month = datetime.now(timezone.utc).month
-
-    # Northern hemisphere seasonal amplitudes
-    # Summer: larger swings, Winter: smaller swings
-    if 5 <= current_month <= 8:  # May-Aug
-        return 8.0  # ±8°C around mean
-    elif current_month in [4, 9]:  # Apr, Sep
-        return 6.0
-    elif current_month in [3, 10]:  # Mar, Oct
-        return 5.0
-    else:  # Nov-Feb
-        return 3.0
 
 
 def get_diurnal_amplitude_factor(

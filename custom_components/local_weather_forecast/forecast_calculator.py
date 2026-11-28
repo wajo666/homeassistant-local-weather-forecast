@@ -160,16 +160,12 @@ class PressureModel:
 
 
 class TemperatureModel:
-    """Model temperature with diurnal (daily) cycle and solar radiation effects.
+    """Current temperature inputs for the hourly/daily forecast.
 
-    Combines:
-    - Current temperature
-    - Temperature trend (hourly change rate with exponential decay)
-    - Solar-aware diurnal cycle (based on sun position with astral library)
-    - Solar radiation warming (when sensor available)
-    - Cloud cover reduction (when sensor available)
-    - Seasonal amplitude adjustments
-    - Hemisphere support
+    Holds the measured values the forecast formulas need. The temperature
+    curve itself is calculated by combined_model.calculate_weather_aware_temperature
+    (solar geometry + forecast code + nowcast); this class used to contain a
+    second, unused prediction model (removed in 3.1.28).
     """
 
     def __init__(
@@ -188,756 +184,52 @@ class TemperatureModel:
         hemisphere: str = "north",
         elevation: float | None = None
     ):
-        """Initialize temperature model.
+        """Initialize temperature inputs.
 
         Args:
             current_temp: Current temperature in °C
-            change_rate_1h: Temperature change rate per hour
-            diurnal_amplitude: Daily temperature swing amplitude (None = auto-calculate from season/sun)
-            trend_damping: Exponential decay factor for trend (0.75 = trend halves in ~3 hours)
-            solar_radiation: Current solar radiation in W/m² (None = solar effect ignored, only works during daylight)
-            cloud_cover: Current cloud cover in % (None = estimated from humidity if available)
-            humidity: Relative humidity in % (used to estimate cloud cover if sensor unavailable)
-            wind_speed: Current wind speed in m/s (None = assume calm conditions for radiative cooling)
+            change_rate_1h: Measured temperature change per hour
+            diurnal_amplitude: Ignored (kept for backward compatibility)
+            trend_damping: Ignored (kept for backward compatibility)
+            solar_radiation: Current solar radiation in W/m²
+            cloud_cover: MEASURED cloud cover in % (None if not measured).
+                Up to 3.1.27 a missing value was replaced by an estimate from
+                humidity (or 50 %), which the forecast then treated as a
+                measurement; humid but clear winter nights became "cloudy".
+            humidity: Relative humidity in %
+            wind_speed: Current wind speed in m/s
             hass: Home Assistant instance for location fallback
-            latitude: Station latitude (-90 to +90, None = use HA config)
-            longitude: Station longitude (-180 to +180, None = use HA config)
+            latitude: Station latitude (None = use HA config)
+            longitude: Station longitude (None = use HA config)
             hemisphere: "north" or "south"
             elevation: Station elevation in meters (None = use HA config or 0)
         """
         self.current_temp = current_temp
         self.change_rate_1h = change_rate_1h
-        self.trend_damping = trend_damping
-        self.current_hour = datetime.now(timezone.utc).hour
         self.solar_radiation = solar_radiation
+        self.cloud_cover = cloud_cover
         self.humidity = humidity
         self.wind_speed = wind_speed
         self.hemisphere = hemisphere
         self.hass = hass
 
-        # Get location coordinates
         if latitude is not None and longitude is not None:
             self.latitude = latitude
             self.longitude = longitude
-        elif hass is not None:
+        elif hass is not None and getattr(hass, "config", None) is not None:
             self.latitude = hass.config.latitude
             self.longitude = hass.config.longitude
         else:
-            # Fallback to Košice, Slovakia (example location)
             self.latitude = 48.72
             self.longitude = 21.25
-            _LOGGER.debug(
-                f"TempModel: No location specified, using fallback: "
-                f"{self.latitude}°N, {self.longitude}°E"
-            )
-        
-        # Get elevation (affects diurnal amplitude)
+
         if elevation is not None:
             self.elevation = float(elevation)
-        elif hass is not None and hasattr(hass.config, 'elevation'):
+        else:
             try:
-                self.elevation = float(hass.config.elevation)
-            except (TypeError, ValueError):
-                self.elevation = 0.0  # Fallback if elevation is Mock or invalid
-        else:
-            self.elevation = 0.0  # Sea level fallback
-        
-        # Calculate continentality (0 = ocean, 1 = deep interior)
-        # Based on distance from coast - approximated by longitude position
-        # This is a simplification: proper method would need actual distance to coast
-        # For Europe/Asia: center of continent ~60-90°E, coasts at edges
-        # For Americas: center ~100°W, coasts at edges
-        self.continentality = self._estimate_continentality(self.latitude, self.longitude)
-
-        # Auto-calculate diurnal amplitude if not specified
-        if diurnal_amplitude is None:
-            current_month = datetime.now(timezone.utc).month
-            self.diurnal_amplitude = self._get_seasonal_amplitude(current_month)
-            _LOGGER.debug(
-                f"TempModel: Auto-calculated seasonal amplitude: {self.diurnal_amplitude}°C "
-                f"(lat={self.latitude:.1f}°, elev={self.elevation:.0f}m, "
-                f"continent={self.continentality:.2f}, month={current_month}, hemisphere={hemisphere})"
-            )
-        else:
-            self.diurnal_amplitude = diurnal_amplitude
-
-        # Cloud cover estimation: If sensor not available, estimate from humidity
-        # This is critical for radiative cooling calculations at night
-        if cloud_cover is not None:
-            self.cloud_cover = cloud_cover
-            _LOGGER.debug(f"Cloud cover from sensor: {self.cloud_cover:.0f}%")
-        elif humidity is not None:
-            # Empirical relationship: high humidity correlates with clouds
-            # Based on typical RH-cloud relationships:
-            # RH < 50%: mostly clear (0-20% clouds)
-            # RH 50-70%: partly cloudy (20-50% clouds)
-            # RH 70-85%: mostly cloudy (50-80% clouds)
-            # RH > 85%: overcast (80-100% clouds)
-            if humidity < 50:
-                self.cloud_cover = humidity * 0.4  # 0-20%
-            elif humidity < 70:
-                self.cloud_cover = 20 + (humidity - 50) * 1.5  # 20-50%
-            elif humidity < 85:
-                self.cloud_cover = 50 + (humidity - 70) * 2.0  # 50-80%
-            else:
-                self.cloud_cover = 80 + (humidity - 85) * 1.33  # 80-100%
-            _LOGGER.debug(
-                f"Cloud cover estimated from humidity: {self.cloud_cover:.0f}% "
-                f"(RH={humidity:.1f}%)"
-            )
-        else:
-            # No cloud/humidity data: assume moderate conditions (50% clouds)
-            # This is conservative - neither full cooling nor full blocking
-            self.cloud_cover = 50.0
-            _LOGGER.debug(
-                "Cloud cover unknown: assuming 50% (moderate conditions) for radiative calculations"
-            )
-
-    def predict(self, hours_ahead: int) -> float:
-        """Predict temperature N hours ahead.
-
-        Combines exponentially damped trend with sinusoidal diurnal cycle
-        and solar radiation warming effect.
-        Peak at 14:00, minimum at 04:00.
-
-        Args:
-            hours_ahead: Hours into the future
-
-        Returns:
-            Predicted temperature in °C
-        """
-        if hours_ahead == 0:
-            return self.current_temp
-
-        # Exponentially damped trend component with cap
-        # Trend influence decreases over time to prevent unrealistic long-term accumulation
-        # Cap maximum trend contribution to ±5°C to avoid unrealistic extremes
-        trend_change = 0.0
-        current_rate = self.change_rate_1h
-
-        for hour in range(hours_ahead):
-            # Apply diurnal damping: warming trends are moderated during natural cooling periods
-            # This prevents unrealistic temperature rise after natural cooling should occur
-            future_hour_temp = (self.current_hour + hour + 1) % 24
-            
-            # Moderate warming trends during cooling period (18:00-06:00)
-            # Changed from 16:00 to 18:00 to allow natural afternoon cooling from 14:00-18:00
-            if 18 <= future_hour_temp or future_hour_temp < 6:
-                if current_rate > 0:  # Only moderate warming, not cooling
-                    # Reduce warming trend by 50% during evening/night
-                    # This allows some trend influence but prevents unrealistic warming
-                    trend_change += current_rate * 0.5
-                else:
-                    # Cooling trends work normally
-                    trend_change += current_rate
-            else:
-                # Daytime (06:00-18:00): normal trend influence
-                trend_change += current_rate
-            
-            current_rate *= self.trend_damping  # Decay the trend influence
-
-        # Cap trend contribution to realistic limits (±5°C over forecast period)
-        trend_change = max(-5.0, min(5.0, trend_change))
-
-        # Diurnal cycle component - USE REAL SUN POSITION
-        # Get actual sunrise/sunset times to calculate proper diurnal cycle
-        diurnal_change = 0.0
-        
-        if self.hass is not None:
-            sun_entity = self.hass.states.get("sun.sun")
-            if sun_entity:
-                try:
-                    from homeassistant.util import dt as dt_util
-                    
-                    # Get sunrise and sunset times for accurate diurnal calculation
-                    next_rising_str = sun_entity.attributes.get("next_rising")
-                    next_setting_str = sun_entity.attributes.get("next_setting")
-                    
-                    if next_rising_str and next_setting_str:
-                        next_rising = dt_util.parse_datetime(next_rising_str)
-                        next_setting = dt_util.parse_datetime(next_setting_str)
-                        
-                        if next_rising and next_setting:
-                            # Calculate for current and future hour
-                            sunrise_hour = next_rising.hour + next_rising.minute / 60.0
-                            sunset_hour = next_setting.hour + next_setting.minute / 60.0
-                            
-                            # Daylight duration - needed for temperature maximum calculation
-                            daylight_duration = sunset_hour - sunrise_hour
-                            if daylight_duration < 0:
-                                daylight_duration += 24
-                            
-                            # Temperature minimum: ~30min before sunrise
-                            temp_min_hour = sunrise_hour - 0.5
-                            if temp_min_hour < 0:
-                                temp_min_hour += 24
-                            
-                            # Temperature maximum: varies by season/daylength
-                            # References:
-                            # - WMO (2017): "Maximum temperature typically occurs at 14:00-15:00 local time"
-                            # - Oke (1987): "Peak surface temperature lags solar noon by 2-3 hours"
-                            # Winter (short days < 10h): earlier peak ~13:00-13:30
-                            # Spring/Autumn (10-14h): standard peak ~14:00-14:30
-                            # Summer (long days > 14h): later peak ~15:00-15:30
-                            solar_noon = (sunrise_hour + sunset_hour) / 2.0
-                            if daylight_duration < 10.0:
-                                # Winter: peak 1.5-2h after solar noon
-                                temp_max_hour = solar_noon + 1.5
-                            elif daylight_duration < 14.0:
-                                # Spring/Autumn: peak 2-2.5h after solar noon
-                                temp_max_hour = solar_noon + 2.0
-                            else:
-                                # Summer: peak 2.5-3h after solar noon
-                                temp_max_hour = solar_noon + 2.5
-                            
-                            # Scale amplitude by daylight duration (winter = less warming)
-                            # Standard day = 12h, winter day = 8-9h, summer = 15-16h
-                            # In winter, shorter days mean smaller temperature swings
-                            daylight_factor = min(1.0, daylight_duration / 12.0)
-                            
-                            # Additional winter damping for short days (< 10h daylight)
-                            # This prevents abrupt temperature changes in winter afternoons
-                            if daylight_duration < 10.0:
-                                # Extra reduction: 10-20% less for very short days
-                                extra_winter_damping = 0.8 + (daylight_duration - 8.0) * 0.1
-                                daylight_factor *= extra_winter_damping
-                            
-                            effective_amplitude = self.diurnal_amplitude * daylight_factor
-                            
-                            # Calculate diurnal position for current and future hour
-                            def get_diurnal_temp(hour: float, min_hour: float, max_hour: float, amplitude: float) -> float:
-                                """Calculate diurnal temperature offset at given hour.
-                                
-                                Uses radiative cooling model for nighttime based on:
-                                - Cloud cover (clouds trap heat, reduce cooling)
-                                - Humidity (water vapor absorbs IR, slows cooling)
-                                
-                                References:
-                                - Oke (1987): "Boundary Layer Climates"
-                                - Clear sky: 5-7°C cooling, Overcast: 1-2°C cooling
-                                """
-                                # Night time (after sunset or before sunrise): cooling toward minimum
-                                if hour < sunrise_hour or hour >= sunset_hour:
-                                    # Night length: from sunset to sunrise
-                                    night_length = (24 - sunset_hour) + sunrise_hour
-                                    
-                                    # Calculate hours from sunset
-                                    if hour >= sunset_hour:
-                                        # After sunset (same day)
-                                        hours_from_sunset = hour - sunset_hour
-                                    else:
-                                        # Before sunrise (next day)
-                                        hours_from_sunset = (24 - sunset_hour) + hour
-                                    
-                                    # === RADIATIVE COOLING MODEL ===
-                                    # Nighttime cooling rate depends on atmospheric conditions
-                                    
-                                    # Base cooling rate (clear sky, dry air, calm wind)
-                                    radiative_cooling_rate = 1.0
-                                    
-                                    # Cloud cover STRONGLY reduces radiative cooling
-                                    # Empirical: 100% clouds reduces cooling by ~70%
-                                    # Physical: clouds emit IR back to surface
-                                    if self.cloud_cover is not None:
-                                        cloud_factor = 1.0 - (self.cloud_cover / 100.0) * 0.7
-                                        radiative_cooling_rate *= cloud_factor
-                                        _LOGGER.debug(
-                                            f"Radiative cooling - cloud_cover={self.cloud_cover:.0f}%, "
-                                            f"cloud_factor={cloud_factor:.2f}"
-                                        )
-                                    
-                                    # High humidity reduces cooling (water vapor absorbs IR)
-                                    # Empirical: RH > 80% reduces cooling by up to ~30%
-                                    if self.humidity is not None and self.humidity > 80:
-                                        humidity_factor = 1.0 - (self.humidity - 80) / 20.0 * 0.3
-                                        radiative_cooling_rate *= humidity_factor
-                                        _LOGGER.debug(
-                                            f"Radiative cooling - humidity={self.humidity:.0f}%, "
-                                            f"humidity_factor={humidity_factor:.2f}"
-                                        )
-                                    
-                                    # Wind mixing prevents temperature inversion and reduces surface cooling
-                                    # Calm night (0 m/s): max radiative cooling (strong inversion)
-                                    # Breezy night (3-5 m/s): reduced cooling (~20-40% less)
-                                    # Windy night (>8 m/s): minimal cooling (~60% less, well-mixed atmosphere)
-                                    # Based on: Oke (1987), Geiger et al. (2009)
-                                    if self.wind_speed is not None:
-                                        if self.wind_speed < 1.0:
-                                            # Calm: full radiative cooling (factor = 1.0)
-                                            wind_factor = 1.0
-                                        elif self.wind_speed < 3.0:
-                                            # Light breeze: slight mixing (factor = 0.9-1.0)
-                                            wind_factor = 1.0 - (self.wind_speed - 1.0) / 2.0 * 0.1
-                                        elif self.wind_speed < 5.0:
-                                            # Moderate breeze: noticeable mixing (factor = 0.7-0.9)
-                                            wind_factor = 0.9 - (self.wind_speed - 3.0) / 2.0 * 0.2
-                                        elif self.wind_speed < 8.0:
-                                            # Fresh breeze: strong mixing (factor = 0.5-0.7)
-                                            wind_factor = 0.7 - (self.wind_speed - 5.0) / 3.0 * 0.2
-                                        else:
-                                            # Strong wind: well-mixed, minimal surface cooling (factor = 0.4)
-                                            wind_factor = 0.4
-                                        
-                                        radiative_cooling_rate *= wind_factor
-                                        _LOGGER.debug(
-                                            f"Radiative cooling - wind_speed={self.wind_speed:.1f}m/s, "
-                                            f"wind_factor={wind_factor:.2f}"
-                                        )
-                                    
-                                    # === COOLING CURVE ===
-                                    # Cooling curve: gradual cooling from 0 at sunset to -amplitude at minimum
-                                    # Use gentler exponential to avoid unrealistic rapid cooling
-                                    if night_length > 0:
-                                        progress = hours_from_sunset / night_length  # 0 at sunset, 1 at sunrise
-                                        
-                                        # Modified cosine for more realistic cooling
-                                        # At sunset (progress=0): offset = 0
-                                        # At midnight-ish (progress=0.5): offset ≈ -amplitude * 0.3
-                                        # At minimum before sunrise: offset ≈ -amplitude * 0.5
-                                        # Using (1 - cos) / 2 gives smooth S-curve
-                                        cooling_factor = (1 - math.cos(progress * math.pi)) / 2.0
-                                        
-                                        # Apply radiative cooling rate
-                                        # Clear sky: full cooling (rate=1.0)
-                                        # Cloudy: reduced cooling (rate=0.3-0.7)
-                                        # Very cloudy + humid: minimal cooling (rate=0.2)
-                                        max_cooling = amplitude * 0.5  # Base maximum cooling
-                                        actual_cooling = max_cooling * radiative_cooling_rate
-                                        
-                                        return -actual_cooling * cooling_factor
-                                    return -amplitude * 0.25 * radiative_cooling_rate
-                                
-                                # Daytime: warming from minimum to maximum
-                                else:
-                                    # Hours from minimum to maximum
-                                    hours_from_min = hour - min_hour
-                                    if hours_from_min < 0:
-                                        hours_from_min += 24
-                                    
-                                    hours_min_to_max = max_hour - min_hour
-                                    if hours_min_to_max < 0:
-                                        hours_min_to_max += 24
-                                    
-                                    if hours_from_min <= hours_min_to_max:
-                                        # Warming phase: sine curve from -amplitude to +amplitude
-                                        progress = hours_from_min / hours_min_to_max
-                                        return amplitude * (math.sin(progress * math.pi - math.pi/2))
-                                    else:
-                                        # Cooling phase after maximum: logarithmic decay (smoother transition)
-                                        # Temperature drops gradually from peak toward evening minimum
-                                        # This creates a realistic afternoon cooling pattern
-                                        # References: Oke (1987) - surface temperature response
-                                        hours_from_max = hour - max_hour
-                                        # Handle day wrap-around: if negative, it's actually next day
-                                        if hours_from_max < 0:
-                                            hours_from_max += 24
-                                        
-                                        # Logarithmic cooling with gradual initial drop
-                                        # At +0.5h after max (14:30): ~97% remaining
-                                        # At +1h after max (15:00): ~93% remaining  
-                                        # At +2h after max (16:00): ~86% remaining
-                                        # At +4h after max (18:00): ~73% remaining
-                                        # At +8h after max (22:00): ~53% remaining
-                                        # Formula: amplitude * (1 - k * log(1 + t))
-                                        # where k controls cooling rate (increased from 0.12 to 0.18)
-                                        k = 0.18
-                                        fraction = max(0.1, 1.0 - k * math.log(1.0 + hours_from_max))
-                                        return amplitude * fraction
-                            
-                            current_diurnal = get_diurnal_temp(
-                                float(self.current_hour), temp_min_hour, temp_max_hour, effective_amplitude
-                            )
-                            future_hour = (self.current_hour + hours_ahead) % 24
-                            future_diurnal = get_diurnal_temp(
-                                float(future_hour), temp_min_hour, temp_max_hour, effective_amplitude
-                            )
-                            
-                            diurnal_change = future_diurnal - current_diurnal
-                            
-                            _LOGGER.debug(
-                                f"Sun-based diurnal: current_hour={self.current_hour}, future_hour={future_hour}, "
-                                f"sunrise={sunrise_hour:.1f}, sunset={sunset_hour:.1f}, "
-                                f"temp_min={temp_min_hour:.1f}, temp_max={temp_max_hour:.1f}, "
-                                f"daylight={daylight_duration:.1f}h, daylight_factor={daylight_factor:.2f}, "
-                                f"current_offset={current_diurnal:+.1f}°C, future_offset={future_diurnal:+.1f}°C, "
-                                f"change={diurnal_change:+.1f}°C"
-                            )
-                        else:
-                            _LOGGER.debug("Could not parse sunrise/sunset times, using fallback")
-                    else:
-                        _LOGGER.debug("Sunrise/sunset times not available, using fallback")
-                except Exception as err:
-                    _LOGGER.debug(f"Error calculating sun-based diurnal: {err}, using fallback")
-            else:
-                _LOGGER.debug("sun.sun entity not available, using fallback")
-        
-        # Fallback: simple fixed-time diurnal cycle (old behavior)
-        if diurnal_change == 0.0:
-            # Current cycle position (peak at 14:00, min at 04:00)
-            current_phase = (self.current_hour - 14) / 24.0 * 2 * math.pi
-            future_hour = (self.current_hour + hours_ahead) % 24
-            future_phase = (future_hour - 14) / 24.0 * 2 * math.pi
-
-            # Diurnal contribution (sinusoidal)
-            # cos(0) = 1 at 14:00 = maximum
-            # cos(π) = -1 at 04:00 = minimum
-            current_diurnal = self.diurnal_amplitude * math.cos(current_phase)
-            future_diurnal = self.diurnal_amplitude * math.cos(future_phase)
-            diurnal_change = future_diurnal - current_diurnal
-
-        # Solar radiation warming component (if sensor available)
-        solar_change = 0.0
-        if self.solar_radiation is not None and self.solar_radiation > 0:
-            # Calculate sun angle factor for future time
-            # Assumption: Solar radiation peaks at solar noon (~13:00 local)
-            # and is zero at night (18:00-06:00)
-
-            # Current sun angle factor (0 at night, 1 at solar noon)
-            current_sun_factor = self._get_sun_angle_factor(self.current_hour)
-            future_sun_factor = self._get_sun_angle_factor(future_hour)
-
-            # Scale solar radiation by cloud cover
-            cloud_reduction = 1.0 - (self.cloud_cover / 100.0)
-            effective_solar = self.solar_radiation * cloud_reduction
-
-            # Solar warming: +2°C per 400 W/m² at solar noon
-            # Scale by sun angle (higher sun = more warming)
-            max_solar_warming = (effective_solar / 400.0) * 2.0
-
-            current_solar_warming = max_solar_warming * current_sun_factor
-            future_solar_warming = max_solar_warming * future_sun_factor
-
-            solar_change = future_solar_warming - current_solar_warming
-
-            _LOGGER.debug(
-                f"Solar temp adjustment: {solar_change:.1f}°C "
-                f"(radiation={effective_solar:.0f}W/m², "
-                f"sun_factor={future_sun_factor:.2f})"
-            )
-
-        # Combine all components: damped trend + diurnal cycle + solar warming
-        predicted_ideal = self.current_temp + trend_change + diurnal_change + solar_change
-        
-        # === THERMAL INERTIA (THERMAL TIME CONSTANT) ===
-        # Temperature changes are not instantaneous - surface has thermal capacity
-        # Different surfaces respond at different rates:
-        # - Water/ocean: very slow (tau = 6-12 hours) - high thermal capacity
-        # - Soil/vegetation: medium (tau = 1.5-2 hours)
-        # - Urban/pavement: fast (tau = 0.5-1 hour) - low thermal capacity
-        # - Snow/ice: medium (tau = 2-3 hours)
-        #
-        # We use a composite time constant based on continentality:
-        # - Maritime (0.0): tau = 3.0h (ocean influence)
-        # - Continental (1.0): tau = 1.0h (land dominates)
-        #
-        # Formula: T(t) = T_ideal * (1 - e^(-t/tau))
-        # This means temperature approaches ideal value exponentially
-        
-        # Calculate thermal time constant
-        # Maritime areas: slow response (high tau)
-        # Continental areas: fast response (low tau)
-        thermal_tau = 3.0 - (2.0 * self.continentality)  # 1.0h to 3.0h
-        
-        # For short timescales (< 1 hour), apply thermal inertia
-        # For longer timescales, response approaches 100%
-        if hours_ahead > 0:
-            # Exponential response factor
-            # At t=0: response = 0 (no change yet)
-            # At t=tau: response = 0.63 (63% of ideal change)
-            # At t=3*tau: response = 0.95 (95% of ideal change)
-            thermal_response = 1 - math.exp(-hours_ahead / thermal_tau)
-            
-            # Apply thermal inertia to temperature change
-            total_change = predicted_ideal - self.current_temp
-            damped_change = total_change * thermal_response
-            predicted = self.current_temp + damped_change
-            
-            _LOGGER.debug(
-                f"Thermal inertia: tau={thermal_tau:.1f}h, response={thermal_response:.2f}, "
-                f"ideal_change={total_change:+.1f}°C, damped_change={damped_change:+.1f}°C"
-            )
-        else:
-            predicted = predicted_ideal
-
-        # Apply realistic seasonal constraints
-        # For multi-day forecasts, temperature should stay within reasonable bounds
-        # relative to current temperature
-        if hours_ahead > 24:
-            # For forecasts beyond 24 hours, limit deviation from current temp
-            max_deviation = 10.0  # ±10°C max deviation over 3 days
-            predicted = max(
-                self.current_temp - max_deviation,
-                min(self.current_temp + max_deviation, predicted)
-            )
-
-        # Absolute realistic temperature limits (-40 to +50°C)
-        result = max(-40.0, min(50.0, predicted))
-
-        _LOGGER.debug(
-            f"TempModel: {hours_ahead}h → {result:.1f}°C "
-            f"(current={self.current_temp:.1f}, trend={trend_change:+.1f}, "
-            f"diurnal={diurnal_change:+.1f}, solar={solar_change:+.1f})"
-        )
-
-        return result
-
-    def _get_seasonal_amplitude(self, month: int) -> float:
-        """Get base diurnal amplitude for given month.
-
-        Accounts for:
-        - Hemisphere (seasons are reversed in southern hemisphere)
-        - Latitude (tropical vs temperate vs polar)
-        - Month/season (winter vs summer diurnal range)
-
-        Based on:
-        - Makowski et al. (2008): "Diurnal temperature range variability and trends"
-        - WMO (2017): "Guidelines on the Calculation of Climate Normals"
-
-        Args:
-            month: Month (1-12)
-
-        Returns:
-            Base amplitude in °C
-        """
-        # Adjust for hemisphere
-        if self.hemisphere == "south":
-            # Southern hemisphere: shift by 6 months
-            month = ((month + 5) % 12) + 1
-
-        # Get absolute latitude for climate zone classification
-        abs_lat = abs(self.latitude) if self.latitude is not None else 45.0
-        
-        # Classify climate zone by latitude
-        # Tropics (0-15°): minimal seasonal variation, constant ~8°C DTR
-        # Subtropics (15-40°): moderate seasonal variation
-        # Temperate (40-60°): large seasonal variation
-        # Polar (60-90°): extreme seasonal variation, but limited by sun angle
-        
-        if abs_lat < 15:  # Tropical zone
-            # Minimal seasonal variation
-            base_summer = 8.0
-            base_winter = 7.0
-        elif abs_lat < 40:  # Subtropical zone
-            # Moderate seasonal variation
-            base_summer = 10.0
-            base_winter = 5.0
-        elif abs_lat < 60:  # Temperate zone
-            # Large seasonal variation
-            base_summer = 12.0
-            base_winter = 2.0  # Reduced from 3.0 for smoother winter transitions
-        else:  # Polar zone (60-90°)
-            # Extreme light/dark but limited by low sun angle
-            base_summer = 8.0   # Continuous daylight but low sun angle
-            base_winter = 1.5   # Reduced from 2.0 for smoother transitions
-
-        # Seasonal interpolation (northern hemisphere reference after adjustment)
-        # Winter (Dec-Feb): Low sun, short days → small amplitude
-        # Summer (Jun-Aug): High sun, long days → large amplitude
-        if month in [12, 1, 2]:  # Winter
-            seasonal_amp = base_winter
-        elif month in [6, 7, 8]:  # Summer
-            seasonal_amp = base_summer
-        elif month in [3, 4, 5]:  # Spring (transition)
-            seasonal_amp = (base_winter + base_summer) / 2.0
-        else:  # Autumn (9, 10, 11) (transition)
-            seasonal_amp = (base_summer + base_winter) / 2.0
-        
-        _LOGGER.debug(
-            f"Seasonal amplitude: lat={abs_lat:.1f}°, month={month}, "
-            f"base_winter={base_winter}°C, base_summer={base_summer}°C, "
-            f"result={seasonal_amp:.1f}°C"
-        )
-        
-        # Apply continentality factor
-        # Maritime climate (0.0): smaller DTR due to ocean's thermal inertia
-        # Continental climate (1.0): larger DTR due to land's low thermal capacity
-        # Typical: maritime = 0.7x, continental = 1.3x
-        continentality_factor = 0.7 + (0.6 * self.continentality)
-        seasonal_amp *= continentality_factor
-        
-        # Apply elevation factor
-        # Higher elevations have larger DTR due to:
-        # - Thinner atmosphere (less heat retention)
-        # - Lower absolute humidity (enhanced radiative cooling)
-        # Empirical: +10% per 1000m (up to 3000m)
-        elevation_factor = 1.0 + min(0.3, self.elevation / 1000.0 * 0.1)
-        seasonal_amp *= elevation_factor
-        
-        _LOGGER.debug(
-            f"Final amplitude after adjustments: {seasonal_amp:.1f}°C "
-            f"(continent_factor={continentality_factor:.2f}, elev_factor={elevation_factor:.2f})"
-        )
-        
-        return seasonal_amp
-    
-    def _estimate_continentality(self, latitude: float, longitude: float) -> float:
-        """Estimate continentality (0 = ocean, 1 = deep interior) from coordinates.
-        
-        This is a simplified heuristic based on known continental interiors:
-        - Europe/Asia: continental interior around 60-90°E
-        - Americas: continental interior around 90-110°W
-        - Coastal areas: edges of continents
-        
-        Note: This is an approximation. Proper calculation would require
-        actual distance to nearest coast, but that requires geographic database.
-        
-        Args:
-            latitude: Latitude in degrees
-            longitude: Longitude in degrees (-180 to +180)
-            
-        Returns:
-            Continentality factor (0.0 to 1.0)
-        """
-        abs_lat = abs(latitude)
-        
-        # Polar regions and small islands: assume maritime (low continentality)
-        if abs_lat > 70:
-            return 0.3  # Polar oceans and ice
-        
-        # Normalize longitude to 0-360
-        lon = longitude if longitude >= 0 else longitude + 360
-        
-        # Define continental interiors (simplified)
-        # These are rough approximations of major land masses
-        continental_cores = [
-            # (lon_min, lon_max, lat_min, lat_max, continentality)
-            (20, 140, 25, 65, 0.9),   # Eurasia interior
-            (240, 280, 25, 50, 0.8),  # North America interior
-            (290, 320, -35, -15, 0.7), # South America interior
-            (10, 50, -30, 30, 0.7),   # Africa interior
-            (110, 155, -45, -10, 0.6), # Australia interior
-        ]
-        
-        # Check if location is in any continental interior
-        max_continentality = 0.3  # Default: assume near coast
-        
-        for lon_min, lon_max, lat_min, lat_max, continent_val in continental_cores:
-            if lon_min <= lon <= lon_max and lat_min <= latitude <= lat_max:
-                # Calculate distance from center of continental region
-                center_lon = (lon_min + lon_max) / 2
-                center_lat = (lat_min + lat_max) / 2
-                
-                # Normalize distance (0 = center, 1 = edge)
-                lon_dist = abs(lon - center_lon) / ((lon_max - lon_min) / 2)
-                lat_dist = abs(latitude - center_lat) / ((lat_max - lat_min) / 2)
-                distance_from_center = (lon_dist + lat_dist) / 2
-                
-                # Continentality decreases linearly from center to edge
-                local_continentality = continent_val * (1 - distance_from_center * 0.5)
-                max_continentality = max(max_continentality, local_continentality)
-        
-        _LOGGER.debug(
-            f"Estimated continentality: {max_continentality:.2f} "
-            f"(lat={latitude:.1f}°, lon={longitude:.1f}°)"
-        )
-        
-        return max_continentality
-
-    def _get_sun_angle_factor(self, hour: int) -> float:
-        """Calculate sun angle factor (0-1) for given hour.
-
-        Uses real sun.sun entity if available for accurate sunrise/sunset times,
-        otherwise falls back to simple sine curve simulation.
-
-        Args:
-            hour: Hour of day (0-23)
-
-        Returns:
-            Sun angle factor (0.0 = night, 1.0 = solar noon)
-        """
-        # Try to use real sun entity if hass available
-        if self.hass is not None:
-            sun_entity = self.hass.states.get("sun.sun")
-
-            if sun_entity:
-                try:
-                    from homeassistant.util import dt as dt_util
-
-                    # Get sunrise and sunset times
-                    next_rising_str = sun_entity.attributes.get("next_rising")
-                    next_setting_str = sun_entity.attributes.get("next_setting")
-
-                    if next_rising_str and next_setting_str:
-                        next_rising = dt_util.parse_datetime(next_rising_str)
-                        next_setting = dt_util.parse_datetime(next_setting_str)
-
-                        if next_rising and next_setting:
-                            # Calculate for the target hour
-                            now = datetime.now(timezone.utc)
-                            target_time = now.replace(hour=hour, minute=0, second=0, microsecond=0)
-
-                            # If target hour is in the past today, move to tomorrow
-                            if target_time < now:
-                                target_time = target_time + timedelta(days=1)
-
-                            # Ensure timezone awareness
-                            if target_time.tzinfo is None:
-                                target_time = target_time.replace(tzinfo=timezone.utc)
-                            if next_rising.tzinfo is None:
-                                next_rising = next_rising.replace(tzinfo=timezone.utc)
-                            if next_setting.tzinfo is None:
-                                next_setting = next_setting.replace(tzinfo=timezone.utc)
-
-                            # If time is before sunrise or after sunset, sun factor = 0
-                            sunrise_hour = next_rising.hour + next_rising.minute / 60.0
-                            sunset_hour = next_setting.hour + next_setting.minute / 60.0
-
-                            if hour < sunrise_hour or hour >= sunset_hour:
-                                return 0.0
-
-                            # Calculate solar noon (midpoint between sunrise and sunset)
-                            solar_noon = (sunrise_hour + sunset_hour) / 2.0
-                            daylight_duration = sunset_hour - sunrise_hour
-
-                            # Sun angle factor: sine curve from sunrise to sunset, peaking at solar noon
-                            # Map hour to 0-π phase (0 at sunrise, π at sunset)
-                            time_from_sunrise = hour - sunrise_hour
-                            phase = (time_from_sunrise / daylight_duration) * math.pi
-
-                            sun_factor = math.sin(phase)
-
-                            _LOGGER.debug(
-                                f"Sun factor for hour {hour}: {sun_factor:.2f} "
-                                f"(sunrise={sunrise_hour:.1f}, sunset={sunset_hour:.1f}, "
-                                f"solar_noon={solar_noon:.1f})"
-                            )
-
-                            return max(0.0, min(1.0, sun_factor))
-
-                except (ValueError, AttributeError) as err:
-                    _LOGGER.debug(f"Could not use sun entity, falling back to simulation: {err}")
-
-        # Fallback: Simple sine curve simulation
-        # Night time (no solar warming)
-        if hour >= 18 or hour < 6:
-            return 0.0
-
-        # Daytime: sine curve peaking at 13:00
-        # Map 6:00-18:00 to 0-π for half sine wave
-        time_from_sunrise = hour - 6  # 0 at 6:00, 12 at 18:00
-        phase = (time_from_sunrise / 12.0) * math.pi  # 0 to π
-
-        # Sine curve: 0 at sunrise/sunset, 1 at solar noon
-        # Shift peak to 13:00 instead of 12:00 (7 hours after 6:00 sunrise)
-        peak_offset = (13 - 6) / 12.0 * math.pi
-        adjusted_phase = phase - (math.pi / 2 - peak_offset)
-
-        sun_factor = math.sin(adjusted_phase)
-
-        # Clamp to 0-1 range
-        return max(0.0, min(1.0, sun_factor))
-
-    def get_daily_range(self, hours_ahead: int = 24) -> tuple[float, float]:
-        """Get predicted temperature range for next N hours.
-
-        Args:
-            hours_ahead: Hours to look ahead (default 24)
-
-        Returns:
-            Tuple of (min_temp, max_temp) in °C
-        """
-        temps = [self.predict(h) for h in range(hours_ahead + 1)]
-        return (min(temps), max(temps))
+                self.elevation = float(hass.config.elevation) if hass is not None else 0.0
+            except (TypeError, ValueError, AttributeError):
+                self.elevation = 0.0
 
 
 class ZambrettiForecaster:
@@ -1024,133 +316,6 @@ class ZambrettiForecaster:
         # Result is [forecast_text, forecast_number, letter_code]
         # Convert to typed tuple
         return (str(result[0]), int(result[1]), str(result[2]))
-
-    def get_condition(self, letter_code: str, forecast_time: datetime) -> str:
-        """Map Zambretti letter code to Home Assistant weather condition.
-
-        Uses UV index and solar radiation to correct cloud cover estimates:
-        - High UV during daytime + Zambretti "cloudy" → downgrade to partlycloudy
-        - Low UV during daytime + Zambretti "sunny" → upgrade to cloudy
-        - UV index provides real-time atmospheric transparency
-
-        Args:
-            letter_code: Zambretti letter (A-Z)
-            forecast_time: Datetime to check for day/night
-
-        Returns:
-            HA weather condition string
-        """
-        # Use new unified mapping system
-        is_night = self._is_night(forecast_time)
-        condition = map_forecast_to_condition(
-            forecast_letter=letter_code,
-            is_night_func=lambda: is_night,
-            source="ZambrettiForecaster"
-        )
-
-        _LOGGER.debug(
-            f"Zambretti condition mapping: letter={letter_code} → "
-            f"base={condition}, time={forecast_time.hour:02d}:00"
-        )
-
-        # UV INDEX CLOUD COVER CORRECTION (daytime only)
-        # UV index scale: 0-2 (low), 3-5 (moderate), 6-7 (high), 8-10 (very high), 11+ (extreme)
-        # Only apply during daylight hours (6:00-18:00)
-        hour = forecast_time.hour
-        is_daytime = 6 <= hour <= 18
-
-        # SOLAR RADIATION CLOUD COVER CORRECTION
-        # Solar radiation scale: 0-1000+ W/m²
-        # Clear sky at solar noon: ~800-1000 W/m² (varies by season)
-        if is_daytime and self.solar_radiation is not None:
-            # Use solar radiation if UV index not available
-            sun_factor = self._get_sun_angle_factor_for_condition(hour)
-
-            # Expected clear-sky solar radiation with location-aware maximum
-            month = forecast_time.month
-            original_month = month
-
-            # Import the new function for calculating max radiation
-            from .calculations import calculate_max_solar_radiation_for_location
-
-            # Calculate location-specific maximum radiation
-            # This replaces the fixed 1000 W/m² with a value based on latitude and season
-            max_solar_location = calculate_max_solar_radiation_for_location(
-                latitude=self.latitude,
-                month=month
-            )
-
-            # Hemisphere correction is now handled in calculate_max_solar_radiation_for_location
-            # No need to manually shift months here
-
-            # Seasonal factor: peaks in June (northern) or December (southern after shift)
-            # Range: 0.5 (winter minimum) to 1.0 (summer maximum)
-            # Note: This is now redundant as calculate_max_solar_radiation_for_location
-            # already includes seasonal adjustment, but we keep it for time-of-day variation
-            seasonal_factor = 1.0  # Use full location-specific maximum
-
-            expected_clear_sky_solar = max_solar_location * sun_factor
-
-            _LOGGER.debug(
-                f"Location-aware solar calculation: lat={self.latitude:.2f}°, "
-                f"month={month}, max_for_location={max_solar_location:.0f} W/m², "
-                f"sun_factor={sun_factor:.3f}, expected={expected_clear_sky_solar:.0f} W/m²"
-            )
-
-            if expected_clear_sky_solar > 100:
-                solar_ratio = self.solar_radiation / expected_clear_sky_solar
-                cloud_cover_percent = max(0.0, min(100.0, (1.0 - solar_ratio) * 100))
-
-                _LOGGER.debug(
-                    f"Solar cloud correction: radiation={self.solar_radiation:.0f}W/m², "
-                    f"expected={expected_clear_sky_solar:.0f}W/m², "
-                    f"clouds={cloud_cover_percent:.0f}%"
-                )
-
-                # Apply same corrections as UV
-                if condition in ("sunny", "clear-night") and cloud_cover_percent > 70:
-                    _LOGGER.debug(f"Solar correction: {condition} → cloudy")
-                    condition = "cloudy"
-                elif condition in ("sunny", "clear-night") and cloud_cover_percent > 40:
-                    _LOGGER.debug(f"Solar correction: {condition} → partlycloudy")
-                    condition = "partlycloudy"
-                elif condition == "cloudy" and cloud_cover_percent < 30:
-                    _LOGGER.debug(f"Solar correction: cloudy → partlycloudy")
-                    condition = "partlycloudy"
-                elif condition == "cloudy" and cloud_cover_percent < 10:
-                    _LOGGER.debug(f"Solar correction: cloudy → sunny")
-                    condition = "sunny"
-
-        # Convert sunny to clear-night during night hours
-        if condition == "sunny" and self._is_night(forecast_time):
-            _LOGGER.debug(f"Night time detected, converting sunny → clear-night")
-            return "clear-night"
-
-        return condition
-
-    def _get_sun_angle_factor_for_condition(self, hour: int) -> float:
-        """Calculate sun angle factor for condition correction.
-
-        Simplified version for cloud cover correction.
-
-        Args:
-            hour: Hour of day (0-23)
-
-        Returns:
-            Sun angle factor (0.0 = night, 1.0 = solar noon)
-        """
-        # Night time
-        if hour >= 18 or hour < 6:
-            return 0.0
-
-        # Daytime: sine curve peaking at 13:00
-        time_from_sunrise = hour - 6
-        phase = (time_from_sunrise / 12.0) * math.pi
-        peak_offset = (13 - 6) / 12.0 * math.pi
-        adjusted_phase = phase - (math.pi / 2 - peak_offset)
-        sun_factor = math.sin(adjusted_phase)
-
-        return max(0.0, min(1.0, sun_factor))
 
     def _is_night(self, check_time: datetime) -> bool:
         """Check if it's night time based on sun position.
@@ -1411,13 +576,66 @@ class HourlyForecastGenerator:
         self.elevation = elevation
         self.current_condition = current_condition
         self.longitude = longitude
+        # Optional callable(lead_hours, target_datetime) -> °C added to forecasts
+        self.temperature_correction = None
+
+    @property
+    def current_dewpoint(self) -> float | None:
+        """Dew point from the current temperature and humidity (None if unknown)."""
+        humidity = getattr(self.temperature_model, "humidity", None)
+        temp = getattr(self.temperature_model, "current_temp", None)
+        if humidity is None or temp is None:
+            return None
+        from .calculations import calculate_dewpoint
+        try:
+            return calculate_dewpoint(float(temp), float(humidity))
+        except (TypeError, ValueError):
+            return None
 
     def generate(
         self,
         hours_count: int = 24,
         interval_hours: int = 1
     ) -> list[Forecast]:
-        """Generate hourly forecasts.
+        """Generate hourly forecasts, with the learned temperature correction.
+
+        If ``temperature_correction`` is set (forecast verification), each
+        hour's temperature is corrected by the station-specific error learned
+        for that lead time and hour of day. The uncorrected value is kept in
+        ``raw_temperature`` (used for verification, not shown to the user).
+        """
+        forecasts = self._generate_raw(hours_count, interval_hours)
+        correction = getattr(self, "temperature_correction", None)
+        if not correction or not forecasts:
+            return forecasts
+        hour0 = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+        for f in forecasts:
+            try:
+                target = datetime.fromisoformat(f["datetime"])
+                lead = round((target - hour0).total_seconds() / 3600)
+                corr = correction(lead, target)
+            except (KeyError, TypeError, ValueError):
+                continue
+            if not corr:
+                continue
+            raw = f.get("temperature")
+            if raw is None:
+                continue
+            f["raw_temperature"] = raw
+            f["temperature"] = round(raw + corr, 1)
+            if "native_temperature" in f:
+                f["native_temperature"] = f["temperature"]
+            for key in ("apparent_temperature", "native_apparent_temp"):
+                if f.get(key) is not None:
+                    f[key] = round(f[key] + corr, 1)
+        return forecasts
+
+    def _generate_raw(
+        self,
+        hours_count: int = 24,
+        interval_hours: int = 1
+    ) -> list[Forecast]:
+        """Generate hourly forecasts (formulas only, no learned correction).
 
         Args:
             hours_count: Number of hours to forecast
@@ -1624,6 +842,7 @@ class HourlyForecastGenerator:
                 cloud_cover=getattr(self.temperature_model, 'cloud_cover', None),
                 solar_radiation=self.zambretti.solar_radiation if hasattr(self.zambretti, 'solar_radiation') else None,
                 wind_speed=self.wind_speed,
+                dewpoint=self.current_dewpoint,
             )
             
             _LOGGER.debug(
@@ -1914,8 +1133,11 @@ class HourlyForecastGenerator:
             "temperature": self.temperature_model.current_temp,
             "pressure": self.pressure_model.current_pressure,
             "pressure_change": self.pressure_model.change_rate_3h,  # Use change_rate_3h
-            "humidity": getattr(self.temperature_model, 'humidity', None) or 70.0,
-            "dewpoint": self.temperature_model.current_temp - 3.0,  # Approximation
+            # Real humidity/dew point (None when no humidity sensor). Up to
+            # 3.1.27 a missing humidity became 70 % and the dew point was
+            # guessed as temperature - 3 °C.
+            "humidity": getattr(self.temperature_model, 'humidity', None),
+            "dewpoint": self.current_dewpoint,
             "condition": self.current_condition or "unknown",
             "zambretti_result": [zambretti_result[0], zambretti_result[1]],
             "negretti_result": negretti_result,
@@ -2093,13 +1315,25 @@ def _local_dt(value: str) -> datetime:
 class DailyForecastGenerator:
     """Generate daily forecasts by aggregating hourly data."""
 
-    def __init__(self, hourly_generator: HourlyForecastGenerator):
+    # Weight of the station climatology per forecast day (day 0 = today).
+    # Pressure-based forecasts lose skill quickly beyond ~24 h; regressing
+    # towards the climatological mean keeps days 2-3 realistic.
+    CLIMATE_WEIGHTS = {0: 0.0, 1: 0.15, 2: 0.3}
+
+    def __init__(
+        self,
+        hourly_generator: HourlyForecastGenerator,
+        climatology: tuple[float, float] | None = None,
+    ):
         """Initialize daily forecast generator.
 
         Args:
             hourly_generator: Hourly forecast generator instance
+            climatology: Optional (mean daily max, mean daily min) of the
+                station's recent days, used for days 2-3
         """
         self.hourly_generator = hourly_generator
+        self.climatology = climatology
 
     def _estimate_daily_extremes(
         self, current_temp: float, current_hour: float, longitude: float,
@@ -2417,6 +1651,15 @@ class DailyForecastGenerator:
                     if f.get("precipitation_probability") is not None
                 ]
                 daily_rain_prob = max(all_rain_probs) if all_rain_probs else 0
+
+            # Regress days 2-3 towards the station's recent climate
+            w_clim = self.CLIMATE_WEIGHTS.get(day_offset, 0.5)
+            if self.climatology and w_clim > 0:
+                clim_max, clim_min = self.climatology
+                daily_temp_max = round((1 - w_clim) * daily_temp_max + w_clim * clim_max, 1)
+                daily_temp_min = round((1 - w_clim) * daily_temp_min + w_clim * clim_min, 1)
+                if daily_temp_min > daily_temp_max:
+                    daily_temp_min, daily_temp_max = daily_temp_max, daily_temp_min
 
             # SNOW CONVERSION for daily forecasts
             # Convert rainy/pouring to snowy when daily average temperature is at or below freezing

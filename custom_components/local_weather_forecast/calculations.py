@@ -436,61 +436,57 @@ def calculate_apparent_temperature(
     solar_radiation: Optional[float] = None
 ) -> float:
     """
-    Calculate apparent temperature (feels like).
+    Calculate apparent temperature (feels like) - Steadman / Australian BoM.
 
-    Uses Australian Apparent Temperature formula which dynamically combines
-    effects based on available sensors:
-    - Always: Temperature
-    - Optional: Humidity (vapor pressure effect)
-    - Optional: Wind speed (wind chill effect)
-    - Optional: Solar radiation (warming effect)
+    Australian Bureau of Meteorology Apparent Temperature (Steadman 1994),
+    the same definition used by e.g. Open-Meteo "apparent_temperature":
+
+        AT = Ta + 0.33·e − 0.70·ws − 4.00                     (shade)
+        AT = Ta + 0.348·e − 0.70·ws + 0.70·Q/(ws+10) − 4.25   (with sun)
+
+    e  = water vapour pressure (hPa) from temperature and humidity
+    ws = wind speed at 10 m (m/s)
+    Q  = net radiation absorbed by the body (W/m²), approximated here as
+         10 % of the measured global solar radiation.
+
+    Up to 3.1.27 the docstring claimed this formula but the code used ad-hoc
+    coefficients (wind −0.15·ws instead of −0.70·ws), so wind had about a
+    fifth of its real effect.
+
+    Without a humidity sensor the vapour-pressure and constant terms are
+    left out (they roughly cancel at typical humidity) and only the wind and
+    sun terms are applied.
 
     Args:
         temperature: Temperature in °C
-        humidity: Relative humidity in % (optional - if None, humidity effect ignored)
-        wind_speed: Wind speed in km/h (optional - if None, wind chill ignored)
-        solar_radiation: Solar radiation in W/m² (optional - if None, solar warming ignored)
+        humidity: Relative humidity in % (optional)
+        wind_speed: Wind speed in km/h (optional)
+        solar_radiation: Global solar radiation in W/m² (optional)
 
     Returns:
         Apparent temperature in °C
     """
     try:
-        apparent_temp = temperature
-        components = []
+        ws = (wind_speed / 3.6) if wind_speed is not None and wind_speed > 0 else 0.0
+        q = 0.1 * solar_radiation if solar_radiation is not None and solar_radiation > 0 else 0.0
 
-        # 1. HUMIDITY EFFECT (vapor pressure makes it feel warmer/colder)
-        if humidity is not None:
-            # Calculate water vapor pressure (e) in hPa
-            e = (humidity / 100) * 6.105 * math.exp((17.27 * temperature) / (237.7 + temperature))
-            # Humidity contribution (calibrated to Netatmo)
-            humidity_effect = 0.18 * e - 0.9
-            apparent_temp += humidity_effect
-            components.append(f"humidity_effect={humidity_effect:+.1f}°C")
+        if humidity is not None and 0 <= humidity <= 100:
+            e = (humidity / 100.0) * 6.105 * math.exp((17.27 * temperature) / (237.7 + temperature))
+            if q > 0:
+                at = temperature + 0.348 * e - 0.70 * ws + 0.70 * q / (ws + 10.0) - 4.25
+            else:
+                at = temperature + 0.33 * e - 0.70 * ws - 4.00
+        else:
+            at = temperature - 0.70 * ws + (0.70 * q / (ws + 10.0) if q > 0 else 0.0)
 
-        # 2. WIND CHILL EFFECT (wind makes it feel colder)
-        if wind_speed is not None and wind_speed > 0:
-            ws_ms = wind_speed / 3.6  # Convert km/h to m/s
-            # Wind chill contribution (calibrated to Netatmo)
-            wind_effect = -0.15 * ws_ms
-            apparent_temp += wind_effect
-            components.append(f"wind_effect={wind_effect:+.1f}°C")
-
-        # 3. SOLAR RADIATION EFFECT (sun makes it feel warmer)
-        if solar_radiation is not None and solar_radiation > 0:
-            # Solar warming effect (stronger when sun is high)
-            # Typical range: 0-1000 W/m²
-            # At 800 W/m² (full sun), adds ~4°C
-            solar_factor = solar_radiation / 200.0  # Scale factor
-            components.append(f"solar_effect={solar_factor:+.1f}°C")
-            apparent_temp += solar_factor
-
-        result = round(apparent_temp, 1)
-        _LOGGER.debug(f"ApparentTemp: T={temperature:.1f}°C → Feels={result:.1f}°C [{', '.join(components) if components else 'no adjustments'}]")
-
+        result = round(at, 1)
+        _LOGGER.debug(
+            "ApparentTemp: T=%.1f°C RH=%s ws=%.1f m/s Q=%.0f W/m² → AT=%.1f°C",
+            temperature, humidity, ws, q, result,
+        )
         return result
     except (ValueError, ZeroDivisionError, OverflowError) as e:
-        _LOGGER.debug(f"ApparentTemp: Calculation failed - {e}, returning temperature={temperature:.1f}°C")
-        # If calculation fails, return actual temperature
+        _LOGGER.debug("ApparentTemp: Calculation failed - %s, returning temperature", e)
         return temperature
 
 
