@@ -24,7 +24,8 @@ def test_short_term_temp_sunny_vs_rainy():
         current_temp=current_temp,
         temp_trend=temp_trend,
         forecast_code=2,  # Fine weather
-        current_hour=current_hour
+        current_hour=current_hour,
+        current_month=7,  # summer: fine weather warms (in winter it cools)
     )
     
     # Rainy forecast (code 21: "Rain, worsening")
@@ -33,7 +34,8 @@ def test_short_term_temp_sunny_vs_rainy():
         current_temp=current_temp,
         temp_trend=temp_trend,
         forecast_code=21,  # Very wet
-        current_hour=current_hour
+        current_hour=current_hour,
+        current_month=7,
     )
     
     print(f"  Starting: {current_temp}°C at {current_hour}:00")

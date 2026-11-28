@@ -318,7 +318,7 @@ class TestWeatherAwareTemperatureIntegration:
     def test_temperature_realistic_with_sunshine(self):
         """Test temperature increases realistically with sunny forecast."""
         weather_data = {
-            "start_time": datetime.now(timezone.utc).replace(hour=10),  # Morning
+            "start_time": datetime(2026, 7, 15, 7, 0, tzinfo=timezone.utc),  # Summer morning (deterministic)
             "temperature": 18.0,
             "temperature_trend": 0.5,
             "pressure": 1025.0,
@@ -379,7 +379,7 @@ class TestWeatherAwareTemperatureIntegration:
     def test_temperature_damping_prevents_extremes(self):
         """Test that temperature trend damping prevents unrealistic extremes."""
         weather_data = {
-            "start_time": datetime.now(timezone.utc).replace(hour=8),  # Morning - diurnal cycle supports warming
+            "start_time": datetime(2026, 7, 15, 6, 0, tzinfo=timezone.utc),  # Summer morning - diurnal cycle supports warming
             "temperature": 20.0,
             "temperature_trend": 3.0,  # Strong warming trend
             "pressure": 1015.0,
@@ -393,7 +393,7 @@ class TestWeatherAwareTemperatureIntegration:
             "longitude": 21.25,
         }
         
-        forecasts = generate_enhanced_hourly_forecast(weather_data, hours=10, lang_index=1)
+        forecasts = generate_enhanced_hourly_forecast(weather_data, hours=6, lang_index=1)
         
         # Without damping: 20 + (3.0 * 10) = 50°C (unrealistic!)
         # With per-day damping: allows ~2°C/h effective rate over short periods

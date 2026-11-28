@@ -103,9 +103,11 @@ def test_full_day_cycle_feb():
     max_temp = max(t for _, t in temps)
     max_hour = next(h for h, t in temps if t == max_temp)
     
-    # Maximum should be between 14:00-16:00 (solar noon ~13:30 + 2h delay)
-    assert 14 <= max_hour <= 16, \
-        f"Maximum temperature should be 14:00-16:00, got {max_hour:02d}:00"
+    # Hours are UTC. Default longitude 21.25 E -> solar noon ~10:35 UTC;
+    # winter maximum ~1-1.5 h later. (The old test assumed solar noon at
+    # 13:30 UTC because of a sign error in the solar-noon formula.)
+    assert 11 <= max_hour <= 13, \
+        f"Maximum temperature should be 11:00-13:00 UTC, got {max_hour:02d}:00"
     
     # Temperature at 20:00 should be lower than at 15:00
     temp_15 = next(t for h, t in temps if h == 14)  # Closest to 15:00 in our 2h steps
@@ -166,9 +168,9 @@ def test_full_day_cycle_july():
     assert amplitude >= 6.0, \
         f"Summer amplitude should be at least 6°C, got {amplitude:.1f}°C"
     
-    # Maximum should be 14:00-17:00
-    assert 14 <= max_hour <= 17, \
-        f"Maximum should be 14:00-17:00, got {max_hour:02d}:00"
+    # Maximum ~2 h after solar noon (10:20 UTC at 21.25 E in July) -> 12-14 UTC
+    assert 12 <= max_hour <= 14, \
+        f"Maximum should be 12:00-14:00 UTC, got {max_hour:02d}:00"
     
     # Temperature must drop after maximum
     max_index = next(i for i, (h, t) in enumerate(temps) if t == max_temp)

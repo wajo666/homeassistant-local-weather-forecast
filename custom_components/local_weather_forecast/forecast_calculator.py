@@ -2106,6 +2106,7 @@ class DailyForecastGenerator:
         month: int, cloud_cover: float | None = None,
         humidity: float | None = None, wind_speed: float | None = None,
         forecast_code: int | None = None,
+        latitude: float | None = None, day_of_year: int | None = None,
     ) -> tuple[float, float]:
         """Estimate today's daily min and max using the diurnal cycle model.
 
@@ -2124,54 +2125,31 @@ class DailyForecastGenerator:
         Returns:
             Tuple of (estimated_min, estimated_max) temperatures
         """
-        import math
+        # Solar-geometry timing (sunrise minimum, afternoon maximum) and the
+        # typical range for the sun height, scaled by sky/humidity/wind —
+        # the same model as the hourly temperature forecast.
+        from . import solar
+        from .combined_model import get_diurnal_amplitude_factor
 
-        # Calculate sun-based temperature timing
         try:
-            solar_noon_offset = float(longitude) / 15.0
+            lon = float(longitude)
         except (TypeError, ValueError):
-            solar_noon_offset = 0.0
+            lon = 0.0
+        try:
+            lat = float(latitude)
+        except (TypeError, ValueError):
+            lat = 48.72
+        doy = solar.day_of_year_for_month(month) if day_of_year is None else day_of_year
 
-        solar_noon_hour = 12.0 + solar_noon_offset
-        temp_max_hour = solar_noon_hour + 2.0
-        sunrise_hour = solar_noon_hour - 6.0
-        temp_min_hour = sunrise_hour - 0.5
-
-        # Normalize temp_min_hour to 0-24 range
-        if temp_min_hour < 0:
-            temp_min_hour += 24
-
-        # Seasonal amplitude scaled by sky cover, humidity and wind
-        # (same model as the hourly temperature forecast)
-        from .combined_model import _get_diurnal_amplitude, get_diurnal_amplitude_factor
-        amplitude = _get_diurnal_amplitude(month) * get_diurnal_amplitude_factor(
+        amplitude = solar.typical_diurnal_range(lat, doy) * get_diurnal_amplitude_factor(
             forecast_code=forecast_code,
             cloud_cover=cloud_cover,
             humidity=humidity,
             wind_speed=wind_speed,
         )
 
-        # Calculate hours-to-max from temp_min_hour
-        hours_to_max = temp_max_hour - temp_min_hour
-        if hours_to_max < 0:
-            hours_to_max += 24
-
-        def diurnal_position(hours_from_min: float) -> float:
-            """Calculate diurnal position (0=min, 1=max)."""
-            if hours_from_min < hours_to_max:
-                phase = (hours_from_min / hours_to_max) * (math.pi / 2)
-                return math.sin(phase)
-            else:
-                hours_from_max = hours_from_min - hours_to_max
-                hours_to_next_min = 24 - hours_to_max
-                if hours_to_next_min <= 0:
-                    return 0.0
-                phase = (hours_from_max / hours_to_next_min) * (math.pi / 2)
-                return math.cos(phase)
-
-        # Current position in diurnal cycle
-        current_hours_from_min = (current_hour - temp_min_hour) % 24
-        current_pos = diurnal_position(current_hours_from_min)
+        # Current position in diurnal cycle (0 = min, 1 = max)
+        current_pos = solar.diurnal_position(current_hour % 24, lat, lon, doy)
 
         # Diurnal offset at current position: amplitude * (pos - 0.5)
         # At minimum (pos=0): offset = -amplitude/2
@@ -2258,6 +2236,8 @@ class DailyForecastGenerator:
                     cloud_cover=cloud_cover,
                     humidity=getattr(self.hourly_generator.temperature_model, 'humidity', None),
                     wind_speed=self.hourly_generator.wind_speed,
+                    latitude=getattr(self.hourly_generator, 'latitude', None),
+                    day_of_year=now.timetuple().tm_yday,
                 )
 
                 if estimated_min < daily_temp_min:

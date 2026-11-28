@@ -807,6 +807,20 @@ def calculate_weather_aware_temperature(
 
     # Forecast direction (improving/worsening) affects temperature trend
     forecast_bias = _get_forecast_temperature_bias(forecast_code)
+    if forecast_bias > 0:
+        # Fine weather warms only when the sun is strong enough to beat the
+        # night-time radiative loss. With a low winter sun a clear anticyclone
+        # COOLS day after day, so the fine-weather warming bias is scaled by
+        # the noon sun height (positive in summer, slightly negative in winter).
+        from . import solar as _solar
+        try:
+            _lat = float(latitude)
+        except (TypeError, ValueError):
+            _lat = 48.72
+        _doy = (_solar.day_of_year_for_month(current_month) if current_month is not None
+                else _solar.day_of_year(datetime.now(timezone.utc)))
+        _sin_noon = math.sin(math.radians(max(0.0, _solar.noon_elevation_deg(_lat, _doy))))
+        forecast_bias *= max(-0.5, min(1.0, (_sin_noon - 0.45) / 0.45))
 
     # ═══════════════════════════════════════
     # 2. FORECAST TREND ACCUMULATION
@@ -823,106 +837,77 @@ def calculate_weather_aware_temperature(
     trend_change = max(-6.0, min(6.0, trend_change))
 
     # ═══════════════════════════════════════
-    # 3. DIURNAL CYCLE COMPONENT (SUN-BASED)
+    # 3. DIURNAL CYCLE COMPONENT (SOLAR GEOMETRY)
     # ═══════════════════════════════════════
-    # Use actual sun position based on longitude
-    # Maximum temperature: ~2-3h after solar noon
-    # Minimum temperature: ~30min before sunrise
+    # Sunrise, sunset and solar noon come from the date, latitude and
+    # longitude (works in every country and both hemispheres). The curve
+    # follows Parton & Logan: sine from the minimum at sunrise to the
+    # maximum 1.5-3 h after solar noon, exponential cooling through the
+    # night. current_hour is a UTC hour.
+    from . import solar
 
     current_time = datetime.now(timezone.utc)
-
-    # Calculate solar noon based on longitude
-    # Handle Mock objects in tests
     try:
-        solar_noon_offset = float(longitude) / 15.0  # 15° = 1 hour
+        lat = float(latitude)
+        lon = float(longitude)
     except (TypeError, ValueError):
-        # Fallback for Mock or invalid longitude
-        solar_noon_offset = 0.0
+        # Fallback for Mock or invalid coordinates
+        lat, lon = 48.72, 21.25
 
-    solar_noon_hour = 12.0 + solar_noon_offset  # UTC solar noon
-    temp_max_hour = solar_noon_hour + 2.0  # Temp max 2h after solar noon
+    if current_month is not None:
+        doy = solar.day_of_year_for_month(current_month)
+    else:
+        doy = solar.day_of_year(current_time)
 
-    # Sunrise approximation (simplified)
-    sunrise_hour = solar_noon_hour - 6.0  # ~6h before solar noon
-    temp_min_hour = sunrise_hour - 0.5  # Temp min before sunrise
+    try:
+        now_hour = float(current_hour)
+    except (TypeError, ValueError):
+        now_hour = float(current_time.hour)
+    future_abs_hour = now_hour + hour
+    future_doy = doy + int(future_abs_hour // 24)
+    future_doy = (future_doy - 1) % 365 + 1
+    future_hour_of_day = future_abs_hour % 24
 
-    # Calculate amplitude (seasonal × sky/humidity/wind factor)
-    month = current_month if current_month is not None else current_time.month
-    amplitude = _get_diurnal_amplitude(month) * get_diurnal_amplitude_factor(
+    current_diurnal_pos = solar.diurnal_position(now_hour % 24, lat, lon, doy)
+    future_diurnal_pos = solar.diurnal_position(future_hour_of_day, lat, lon, future_doy)
+
+    # Amplitude: typical range for the sun height, scaled by sky/humidity/wind
+    amplitude = solar.typical_diurnal_range(lat, doy) * get_diurnal_amplitude_factor(
         forecast_code=forecast_code,
         cloud_cover=cloud_cover,
         humidity=humidity,
         wind_speed=wind_speed,
     )
 
-    # Phase calculation based on sun position
-    # Use hours from temp minimum as reference
-    current_hours_from_min = (current_hour - temp_min_hour) % 24
-    future_hour_of_day = (current_hour + hour) % 24
-    future_hours_from_min = (future_hour_of_day - temp_min_hour) % 24
+    diurnal_change = amplitude * (future_diurnal_pos - current_diurnal_pos)
 
-    # Real diurnal cycle is asymmetric:
-    # - Warming: 8-9h (from min to max)
-    # - Cooling: 15-16h (from max back to min)
-    # Use piecewise function for realistic behavior
-
-    def calculate_diurnal_position(hours_from_min: float) -> float:
-        """Calculate diurnal temperature position (0=min, 1=max).
-
-        Args:
-            hours_from_min: Hours since temperature minimum
-
-        Returns:
-            Position in diurnal cycle (0.0 to 1.0)
-        """
-        hours_to_max = temp_max_hour - temp_min_hour
-        if hours_to_max < 0:
-            hours_to_max += 24
-
-        if hours_from_min < hours_to_max:
-            # Warming phase: faster, steeper (sine-based)
-            phase = (hours_from_min / hours_to_max) * (math.pi / 2)
-            return math.sin(phase)  # 0 → 1
-        else:
-            # Cooling phase: slower, gentler (cosine-based)
-            hours_from_max = hours_from_min - hours_to_max
-            hours_to_next_min = 24 - hours_to_max
-            phase = (hours_from_max / hours_to_next_min) * (math.pi / 2)
-            return math.cos(phase)  # 1 → 0
-
-    current_diurnal_pos = calculate_diurnal_position(current_hours_from_min)
-    future_diurnal_pos = calculate_diurnal_position(future_hours_from_min)
-
-    # Convert position to temperature deviation
-    current_diurnal = amplitude * (current_diurnal_pos - 0.5)  # Range: -amplitude/2 to +amplitude/2
-    future_diurnal = amplitude * (future_diurnal_pos - 0.5)
-
-    diurnal_change = future_diurnal - current_diurnal
+    future_solar_time = solar.solar_hour(future_hour_of_day, lon, future_doy)
+    future_is_night = solar.solar_elevation_deg(lat, future_doy, future_solar_time) <= 0
 
     # ═══════════════════════════════════════
-    # 3. WEATHER CONDITION ADJUSTMENTS
+    # 4. WEATHER CONDITION ADJUSTMENTS
     # ═══════════════════════════════════════
-    weather_adjustment = _get_weather_temperature_adjustment(
+    # Only the cooling part (cloud/rain/storm). Solar warming on fine days is
+    # already in the diurnal amplitude (clear-sky factor); adding it again
+    # would count the sun twice.
+    weather_adjustment = min(0.0, _get_weather_temperature_adjustment(
         forecast_code=forecast_code,
-        future_hour=future_hour_of_day,
+        future_hour=int(future_solar_time),
         solar_radiation=solar_radiation,
         cloud_cover=cloud_cover
-    )
+    ))
 
     # NOTE: No lapse-rate (elevation) correction here. current_temp is
     # measured at the station, so it already reflects the station elevation;
     # subtracting 0.65 °C/100 m from it would bias every forecast cold.
 
     # ═══════════════════════════════════════
-    # 5. HUMIDITY/DEWPOINT EFFECT
+    # 5. HUMIDITY EFFECT ON NIGHT COOLING
     # ═══════════════════════════════════════
-    # High humidity makes it feel warmer/reduces cooling
-    # Low humidity enhances cooling (especially at night)
+    # Moist air radiates less heat away at night (slower cooling), very dry
+    # air radiates more. No effect during the day.
     humidity_effect = 0.0
-    if humidity is not None and 0 <= humidity <= 100:
-        # Empirical formula: humidity affects perceived temperature
-        # High humidity (>70%): reduces nighttime cooling
-        # Low humidity (<40%): enhances cooling
+    if future_is_night and humidity is not None and 0 <= humidity <= 100:
         if humidity > 70:
             humidity_effect = (humidity - 70) * 0.02  # Up to +0.6°C at 100%
         elif humidity < 40:
@@ -985,9 +970,10 @@ def get_diurnal_amplitude_factor(
     - Clear sky, dry air, calm wind -> large range (strong radiative cooling)
     - Overcast, humid, windy -> small range (clouds trap heat, wind mixes air)
 
-    The seasonal table in _get_diurnal_amplitude() describes an average
+    The typical range (solar.typical_diurnal_range) describes an average
     (partly cloudy) day, so this factor is about 1.0 for average conditions,
-    up to ~2 for clear calm conditions and ~0.5 for overcast windy ones.
+    ~1.5 for clear calm conditions and ~0.5 for overcast windy ones
+    (calibrated on station data: clear Nov days 5.5-6 °C, overcast ~2.5 °C).
 
     Args:
         forecast_code: Unified forecast code 0-25 (used when cloud_cover is unknown)
@@ -996,22 +982,22 @@ def get_diurnal_amplitude_factor(
         wind_speed: Wind speed in m/s
 
     Returns:
-        Multiplicative factor for the diurnal amplitude (0.4 - 2.2)
+        Multiplicative factor for the diurnal amplitude (0.4 - 1.8)
     """
     sky = 1.0
     if cloud_cover is not None:
         try:
             cc = max(0.0, min(100.0, float(cloud_cover)))
-            sky = 1.8 - 1.2 * (cc / 100.0)  # 0% -> 1.8, 50% -> 1.2, 100% -> 0.6
+            sky = 1.4 - 0.8 * (cc / 100.0)  # 0% -> 1.4, 50% -> 1.0, 100% -> 0.6
         except (TypeError, ValueError):
             sky = 1.0
     elif isinstance(forecast_code, (int, float)):
         if forecast_code <= 2:      # settled fine / fine
-            sky = 1.8
+            sky = 1.4
         elif forecast_code <= 10:   # fair, becoming less settled
-            sky = 1.3
+            sky = 1.15
         elif forecast_code <= 15:   # changeable, unsettled
-            sky = 0.9
+            sky = 0.85
         else:                       # showers, rain, storm
             sky = 0.6
 
@@ -1024,7 +1010,7 @@ def get_diurnal_amplitude_factor(
         elif wind_speed > 6.0:
             factor *= 0.8   # windy: boundary layer stays mixed
 
-    return max(0.4, min(2.2, factor))
+    return max(0.4, min(1.8, factor))
 
 
 def _get_weather_temperature_adjustment(

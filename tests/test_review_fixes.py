@@ -99,20 +99,20 @@ class TestDiurnalAmplitudeFactor:
     def test_clear_calm_larger_than_overcast_windy(self):
         clear = get_diurnal_amplitude_factor(forecast_code=1, humidity=70, wind_speed=1.0)
         overcast = get_diurnal_amplitude_factor(forecast_code=20, humidity=95, wind_speed=8.0)
-        assert clear > 1.8
+        assert clear > 1.45
         assert overcast < 0.6
         assert clear > 3 * overcast
 
     def test_measured_cloud_cover_wins_over_code(self):
         assert get_diurnal_amplitude_factor(forecast_code=1, cloud_cover=100) == pytest.approx(0.6)
-        assert get_diurnal_amplitude_factor(forecast_code=20, cloud_cover=0) == pytest.approx(1.8)
+        assert get_diurnal_amplitude_factor(forecast_code=20, cloud_cover=0) == pytest.approx(1.4)
 
     def test_unknown_inputs_neutral(self):
         assert get_diurnal_amplitude_factor() == 1.0
 
     def test_bounds(self):
-        assert 0.4 <= get_diurnal_amplitude_factor(forecast_code=25, humidity=99, wind_speed=20) <= 2.2
-        assert 0.4 <= get_diurnal_amplitude_factor(forecast_code=0, humidity=10, wind_speed=0) <= 2.2
+        assert 0.4 <= get_diurnal_amplitude_factor(forecast_code=25, humidity=99, wind_speed=20) <= 1.8
+        assert 0.4 <= get_diurnal_amplitude_factor(forecast_code=0, humidity=10, wind_speed=0) <= 1.8
 
 
 # ---------------------------------------------------------------------------
@@ -269,3 +269,71 @@ class TestForecastTimeHandling:
         # Local day 2026-11-29 = UTC 23:00 (h=2) … 22:00 (h=25)
         assert days[1]["temperature"] == 25.0
         assert days[1]["templow"] == 2.0
+
+
+# ---------------------------------------------------------------------------
+# Solar geometry (works for any country / hemisphere)
+# ---------------------------------------------------------------------------
+
+class TestSolarGeometry:
+    def test_solar_noon_sign(self):
+        """East of Greenwich the sun culminates before 12 UTC, west after."""
+        from custom_components.local_weather_forecast import solar
+        assert 10.2 < solar.solar_noon_utc(21.25, 333) < 10.8   # Košice, late Nov
+        assert 16.5 < solar.solar_noon_utc(-74.0, 172) < 17.2   # New York, June
+
+    def test_day_length_hemispheres(self):
+        from custom_components.local_weather_forecast import solar
+        assert 8.0 < solar.day_length_hours(48.7, 355) < 8.7      # Košice winter solstice
+        assert 15.8 < solar.day_length_hours(48.7, 172) < 16.3    # Košice summer solstice
+        assert 14.0 < solar.day_length_hours(-33.9, 355) < 14.8   # Sydney in December = summer
+        assert abs(solar.day_length_hours(0.0, 80) - 12.0) < 0.2  # equator
+        assert solar.day_length_hours(78.0, 172) == 24.0          # polar day
+        assert solar.day_length_hours(78.0, 355) == 0.0           # polar night
+
+    def test_diurnal_position_shape(self):
+        """Minimum at sunrise, maximum after solar noon, monotonic night cooling."""
+        from custom_components.local_weather_forecast import solar
+        lat, lon, doy = 48.7, 21.25, 333
+        noon = solar.solar_noon_utc(lon, doy)
+        day = solar.day_length_hours(lat, doy)
+        sunrise = noon - day / 2
+        sunset = noon + day / 2
+        lag = solar.peak_lag_hours(day)
+
+        assert solar.diurnal_position(sunrise + 0.01, lat, lon, doy) < 0.02
+        assert solar.diurnal_position(noon + lag, lat, lon, doy) > 0.99
+        night = [solar.diurnal_position((sunset + h) % 24, lat, lon, doy) for h in range(0, 15)]
+        assert all(a >= b for a, b in zip(night, night[1:]))
+        # Fast early-night cooling: more than half of the drop in the first 6 h
+        assert night[0] - night[6] > 0.5 * (night[0] - night[-1])
+
+    def test_typical_range_by_sun_height(self):
+        from custom_components.local_weather_forecast import solar
+        winter = solar.typical_diurnal_range(48.7, 355)
+        summer = solar.typical_diurnal_range(48.7, 172)
+        sydney_dec = solar.typical_diurnal_range(-33.9, 355)
+        assert 3.5 < winter < 4.5
+        assert 6.5 < summer < 7.5
+        assert sydney_dec > winter  # southern summer in December
+
+    def test_winter_evening_curve_like_station(self):
+        """Clear late-November evening at 48.7° N: max ~12-13 h local, min near sunrise."""
+        from custom_components.local_weather_forecast.combined_model import (
+            calculate_weather_aware_temperature,
+        )
+        temps = [
+            calculate_weather_aware_temperature(
+                hour=h, current_temp=-4.6, temp_trend=0.0, forecast_code=0,
+                current_hour=21, latitude=48.7, longitude=21.25, humidity=77,
+                wind_speed=1.4, current_month=11,
+            )
+            for h in range(24)
+        ]
+        # index h → UTC hour (21 + h) % 24
+        utc = [(21 + h) % 24 for h in range(24)]
+        t_max_utc = utc[temps.index(max(temps))]
+        t_min_utc = utc[temps.index(min(temps))]
+        assert 11 <= t_max_utc <= 12          # 12-13 h local (CET)
+        assert 5 <= t_min_utc <= 7            # around sunrise (06:05 UTC)
+        assert 4.0 < max(temps) - min(temps) < 8.0

@@ -1,0 +1,151 @@
+"""Solar geometry and diurnal temperature curve (pure formulas, any location).
+
+Everything here is computed from latitude, longitude and date only, so it
+works the same in every country and in both hemispheres:
+
+- solar declination, equation of time, solar noon, day length
+- local apparent solar time and solar elevation
+- diurnal temperature position following Parton & Logan (1981):
+  sine curve from sunrise (minimum) to the afternoon maximum, then an
+  exponential decay through the night back to the minimum at sunrise
+- typical diurnal temperature range from the noon sun elevation
+
+Reference: Parton, W.J. & Logan, J.A. (1981). A model for diurnal variation
+in soil and air temperature. Agricultural Meteorology 23, 205-216.
+"""
+from __future__ import annotations
+
+from datetime import datetime
+import math
+
+# Parton-Logan night decay coefficient for screen-level air temperature
+NIGHT_DECAY_B = 2.2
+
+
+def day_of_year(when: datetime) -> int:
+    """Return the day of year (1-366)."""
+    return when.timetuple().tm_yday
+
+
+def day_of_year_for_month(month: int) -> int:
+    """Representative day of year (15th) for a month 1-12."""
+    month = max(1, min(12, int(month)))
+    return datetime(2001, month, 15).timetuple().tm_yday
+
+
+def solar_declination_deg(doy: int) -> float:
+    """Solar declination in degrees (Cooper 1969)."""
+    return 23.44 * math.sin(math.radians(360.0 * (284 + doy) / 365.0))
+
+
+def equation_of_time_min(doy: int) -> float:
+    """Equation of time in minutes (apparent minus mean solar time)."""
+    b = math.radians(360.0 * (doy - 81) / 364.0)
+    return 9.87 * math.sin(2 * b) - 7.53 * math.cos(b) - 1.5 * math.sin(b)
+
+
+def solar_noon_utc(longitude: float, doy: int) -> float:
+    """UTC hour (fractional) of solar noon.
+
+    Positive longitude = east of Greenwich, where the sun culminates EARLIER
+    than 12:00 UTC (e.g. 21.25° E → about 10:35 UTC).
+    """
+    return 12.0 - longitude / 15.0 - equation_of_time_min(doy) / 60.0
+
+
+def solar_hour(utc_hour: float, longitude: float, doy: int) -> float:
+    """Local apparent solar time (0-24) for a UTC hour."""
+    return (utc_hour + longitude / 15.0 + equation_of_time_min(doy) / 60.0) % 24.0
+
+
+def day_length_hours(latitude: float, doy: int) -> float:
+    """Length of the day (sun above horizon) in hours; 0 polar night, 24 polar day."""
+    phi = math.radians(max(-89.9, min(89.9, latitude)))
+    delta = math.radians(solar_declination_deg(doy))
+    x = -math.tan(phi) * math.tan(delta)
+    if x <= -1.0:
+        return 24.0
+    if x >= 1.0:
+        return 0.0
+    return 2.0 * math.degrees(math.acos(x)) / 15.0
+
+
+def solar_elevation_deg(latitude: float, doy: int, solar_time: float) -> float:
+    """Solar elevation angle in degrees at a local apparent solar time."""
+    phi = math.radians(latitude)
+    delta = math.radians(solar_declination_deg(doy))
+    hour_angle = math.radians(15.0 * (solar_time - 12.0))
+    sin_elev = (math.sin(phi) * math.sin(delta)
+                + math.cos(phi) * math.cos(delta) * math.cos(hour_angle))
+    return math.degrees(math.asin(max(-1.0, min(1.0, sin_elev))))
+
+
+def noon_elevation_deg(latitude: float, doy: int) -> float:
+    """Maximum (noon) solar elevation in degrees."""
+    return 90.0 - abs(latitude - solar_declination_deg(doy))
+
+
+def peak_lag_hours(day_length: float) -> float:
+    """Hours between solar noon and the daily temperature maximum.
+
+    Short winter days peak about 1-1.5 h after solar noon, long summer days
+    about 2-2.5 h after (station data: Nov maxima mostly 12-13 h local time
+    with solar noon at 11:25).
+    """
+    return max(1.0, min(2.5, 0.5 + 0.1 * day_length))
+
+
+def sun_factor(latitude: float, doy: int, solar_time: float) -> float:
+    """Relative sun strength 0-1 (0 = below horizon, 1 = today's noon)."""
+    elev = solar_elevation_deg(latitude, doy, solar_time)
+    if elev <= 0:
+        return 0.0
+    noon = noon_elevation_deg(latitude, doy)
+    if noon <= 0:
+        return 0.0
+    return max(0.0, min(1.0, math.sin(math.radians(elev)) / math.sin(math.radians(noon))))
+
+
+def diurnal_position(utc_hour: float, latitude: float, longitude: float, doy: int) -> float:
+    """Position in the diurnal temperature cycle: 0 = daily minimum, 1 = maximum.
+
+    Parton-Logan shape in local solar time:
+    - Day (sunrise → sunset): sin(pi * m / (D + 2a)), m = hours since sunrise,
+      D = day length, a = lag of the maximum after solar noon
+    - Night (sunset → sunrise): exponential decay from the sunset value to 0
+      at sunrise, fast in the evening and slowing towards morning.
+    """
+    s = solar_hour(utc_hour, longitude, doy)
+    d = day_length_hours(latitude, doy)
+    a = peak_lag_hours(d)
+
+    if d <= 0.5:
+        # Polar night: practically no solar-driven cycle
+        return 0.5
+    if d >= 23.5:
+        # Polar day: smooth cosine with the maximum after solar noon
+        return 0.5 + 0.5 * math.cos(2 * math.pi * (s - (12.0 + a)) / 24.0)
+
+    sunrise = 12.0 - d / 2.0
+    sunset = 12.0 + d / 2.0
+    if sunrise <= s <= sunset:
+        m = s - sunrise
+        return max(0.0, math.sin(math.pi * m / (d + 2 * a)))
+
+    night_length = 24.0 - d
+    n = (s - sunset) % 24.0  # hours since sunset
+    p_set = math.sin(math.pi * d / (d + 2 * a))
+    b = NIGHT_DECAY_B
+    decay = (math.exp(-b * n / night_length) - math.exp(-b)) / (1.0 - math.exp(-b))
+    return max(0.0, p_set * decay)
+
+
+def typical_diurnal_range(latitude: float, doy: int) -> float:
+    """Typical (average sky) day-night temperature range in °C.
+
+    Driven by the noon sun elevation: ~4 °C on a mid-latitude winter day,
+    ~7 °C in mid-latitude summer and the tropics. Sky cover, humidity and
+    wind scale this further (see get_diurnal_amplitude_factor).
+    """
+    elev = max(0.0, noon_elevation_deg(latitude, doy))
+    return 2.5 + 5.0 * math.sin(math.radians(elev))
