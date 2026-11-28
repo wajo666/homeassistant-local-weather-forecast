@@ -1108,7 +1108,8 @@ def get_convective_risk(
     humidity: float,
     pressure: float,
     hour: int,
-    dewpoint: Optional[float] = None
+    dewpoint: Optional[float] = None,
+    pressure_change: Optional[float] = None,
 ) -> str:
     """
     Calculate convective thunderstorm risk from temperature, humidity, pressure and hour.
@@ -1125,8 +1126,14 @@ def get_convective_risk(
 
     Risk levels:
     - HIGH: T>=22°C, Td>=14°C, RH>=65%, hour 12–21
-    - LOW:  T>=18°C, Td>=10°C, RH>=55%
+    - LOW:  T>=20°C, Td>=12°C, RH>=55%
+            (or T>=18°C, Td>=10°C, RH>=55% when pressure is falling ≥1 hPa/3h)
     - NONE: conditions not met
+
+    The plain LOW thresholds were T>=18°C / Td>=10°C up to 3.1.27, which is
+    met on most humid summer afternoons and produced a "storm possible"
+    warning almost daily. Marginal moisture now needs a falling-pressure
+    signal (approaching trough/front) before it counts as a risk.
 
     Args:
         temperature: Temperature in °C
@@ -1134,6 +1141,7 @@ def get_convective_risk(
         pressure: Sea-level pressure in hPa
         hour: Current hour (0–23)
         dewpoint: Dew point in °C (calculated from humidity if None)
+        pressure_change: 3-hour pressure change in hPa (optional)
 
     Returns:
         Convective risk level: 'none', 'low', or 'high'
@@ -1177,8 +1185,11 @@ def get_convective_risk(
         )
         return CONVECTIVE_RISK_HIGH
 
-    # LOW risk: warm and moist enough for possible convection
-    if temperature >= 18.0 and dewpoint >= 10.0 and humidity >= 55.0:
+    # LOW risk: warm and moist enough for possible convection.
+    # Marginal moisture (Td 10-12 °C, T 18-20 °C) only with falling pressure.
+    falling = pressure_change is not None and pressure_change <= -1.0
+    strong_moisture = temperature >= 20.0 and dewpoint >= 12.0
+    if humidity >= 55.0 and (strong_moisture or falling):
         _LOGGER.debug(
             f"ConvectiveRisk: LOW - T={temperature:.1f}°C, Td={dewpoint:.1f}°C, "
             f"RH={humidity:.1f}%, P={pressure:.1f} hPa, h={hour}"

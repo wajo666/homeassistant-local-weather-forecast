@@ -19,7 +19,7 @@ from homeassistant.const import (
 )
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.event import async_track_state_change_event
+from homeassistant.helpers.event import async_call_later, async_track_state_change_event
 from homeassistant.helpers.restore_state import RestoreEntity
 from homeassistant.helpers.start import async_at_start
 from homeassistant.helpers import entity_registry as er
@@ -27,6 +27,7 @@ from homeassistant.components.recorder import get_instance, history
 from homeassistant.util import dt as dt_util
 
 from .const import (
+    VERSION,
     CONF_ELEVATION,
     CONF_HEMISPHERE,
     CONF_HUMIDITY_SENSOR,
@@ -92,6 +93,7 @@ from .combined_model import (
     get_combined_forecast_text,
 )
 from .unit_conversion import UnitConverter
+from .entity_ids import resolve_entity_id
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -119,6 +121,19 @@ async def async_setup_entry(
     async_add_entities(entities, False)
 
 
+def _parse_history_timestamp(value: str) -> datetime:
+    """Parse a stored history timestamp as a timezone-aware UTC datetime.
+
+    Versions up to 3.1.27 stored naive local-time timestamps; those are
+    interpreted in the Home Assistant time zone so restored history keeps
+    working after the upgrade (and across DST changes).
+    """
+    ts = datetime.fromisoformat(value)
+    if ts.tzinfo is None:
+        ts = ts.replace(tzinfo=dt_util.get_default_time_zone())
+    return dt_util.as_utc(ts)
+
+
 class LocalWeatherForecastEntity(RestoreEntity, SensorEntity):
     """Base class for Local Weather Forecast entities."""
 
@@ -130,22 +145,45 @@ class LocalWeatherForecastEntity(RestoreEntity, SensorEntity):
         self._attr_should_poll = False
         self._last_update_time = None
         self._update_throttle_seconds = 30  # Minimum seconds between updates
+        self._pending_update_unsub = None  # Trailing update scheduled by the throttle
 
     async def _throttled_update(self, update_coro, *, throttle: bool = True):
-        """Run an update coroutine with optional throttle, then write state."""
+        """Run an update coroutine with optional throttle, then write state.
+
+        Updates closer together than the throttle interval are not dropped:
+        one trailing update is scheduled for the end of the interval, so the
+        entity always ends up reflecting the latest source values.
+        """
         if throttle:
             now = dt_util.now()
             if self._last_update_time is not None:
                 elapsed = (now - self._last_update_time).total_seconds()
                 if elapsed < self._update_throttle_seconds:
+                    if self._pending_update_unsub is None and self.hass is not None:
+                        delay = self._update_throttle_seconds - elapsed
+
+                        async def _trailing_update(_now) -> None:
+                            self._pending_update_unsub = None
+                            await self._throttled_update(update_coro)
+
+                        self._pending_update_unsub = async_call_later(
+                            self.hass, delay, _trailing_update
+                        )
                     _LOGGER.debug(
-                        "Skipping update for %s, only %.1fs since last update",
+                        "Throttled update for %s (%.1fs since last), trailing update scheduled",
                         self.entity_id, elapsed,
                     )
                     return
             self._last_update_time = now
         await update_coro()
         self.async_write_ha_state()
+
+    async def async_will_remove_from_hass(self) -> None:
+        """Cancel a pending trailing update when the entity is removed."""
+        if self._pending_update_unsub is not None:
+            self._pending_update_unsub()
+            self._pending_update_unsub = None
+        await super().async_will_remove_from_hass()
 
     def _get_main_sensor_id(self) -> str:
         """Get the entity_id of the main sensor."""
@@ -186,7 +224,7 @@ class LocalWeatherForecastEntity(RestoreEntity, SensorEntity):
             "name": "Local Weather Forecast",
             "manufacturer": "Local Weather Forecast",
             "model": "Zambretti Forecaster",
-            "sw_version": "3.1.27",
+            "sw_version": VERSION,
         }
 
     async def _wait_for_entity(
@@ -250,68 +288,90 @@ class LocalWeatherForecastEntity(RestoreEntity, SensorEntity):
                 _LOGGER.debug(
                     f"Sensor {sensor_id} unavailable, attempting to fetch from history"
                 )
-                return await self._get_historical_value(sensor_id, default)
+                return await self._get_historical_value(sensor_id, default, sensor_type)
             return default
 
         try:
             value = float(state.state)
-
-            # Apply unit conversion if sensor type specified
-            if sensor_type:
-                unit = state.attributes.get("unit_of_measurement")
-                if unit:
-                    converted_value = UnitConverter.convert_sensor_value(value, sensor_type, unit)
-                    if converted_value != value:
-                        _LOGGER.debug(
-                            f"Converted {sensor_id}: {value} {unit} → {converted_value:.2f} "
-                            f"{UnitConverter.REQUIRED_UNITS.get(sensor_type, '')}"
-                        )
-                    value = converted_value
-
-            # QC validation: reject NaN/Inf and out-of-range values
-            if math.isnan(value) or math.isinf(value):
-                _LOGGER.debug("QC: Rejected %s reading (reason: NaN/Inf)", sensor_id)
-                return default
-            if sensor_type and sensor_type in SENSOR_QC_LIMITS:
-                qc_min, qc_max = SENSOR_QC_LIMITS[sensor_type]
-                if value < qc_min or value > qc_max:
-                    _LOGGER.debug(
-                        "QC: Rejected %s reading %.2f (reason: out of range [%.1f-%.1f])",
-                        sensor_id, value, qc_min, qc_max,
-                    )
-                    return default
-
-            return value
-
         except (ValueError, TypeError):
             # Check if this is an optional sensor (wind direction/speed)
             sensor_label = "sensor"
             if "wind" in sensor_id.lower():
                 sensor_label = "optional wind sensor"
             _LOGGER.debug(
-                f"Could not convert {sensor_label} {sensor_id} state '{state.state}' to float, using default {default}"
+                "Could not convert %s %s state '%s' to float, using default %s",
+                sensor_label, sensor_id, state.state, default,
             )
             if use_history:
-                return await self._get_historical_value(sensor_id, default)
+                return await self._get_historical_value(sensor_id, default, sensor_type)
             return default
+
+        value = self._convert_and_validate(
+            value, state.attributes.get("unit_of_measurement"), sensor_type, sensor_id
+        )
+        return default if value is None else value
+
+    @staticmethod
+    def _convert_and_validate(
+        value: float,
+        unit: str | None,
+        sensor_type: str | None,
+        sensor_id: str = "",
+    ) -> float | None:
+        """Convert a raw reading to the integration's units and apply QC.
+
+        Used for live states AND for values taken from the recorder, so a
+        history fallback is converted exactly like a live reading (e.g. a
+        km/h wind sensor is never read as m/s).
+
+        Returns:
+            The converted value, or None if it fails quality control.
+        """
+        if sensor_type and unit:
+            converted_value = UnitConverter.convert_sensor_value(value, sensor_type, unit)
+            if converted_value != value:
+                _LOGGER.debug(
+                    "Converted %s: %s %s → %.2f %s",
+                    sensor_id, value, unit, converted_value,
+                    UnitConverter.REQUIRED_UNITS.get(sensor_type, ""),
+                )
+            value = converted_value
+
+        # QC validation: reject NaN/Inf and out-of-range values
+        if math.isnan(value) or math.isinf(value):
+            _LOGGER.debug("QC: Rejected %s reading (reason: NaN/Inf)", sensor_id)
+            return None
+        if sensor_type and sensor_type in SENSOR_QC_LIMITS:
+            qc_min, qc_max = SENSOR_QC_LIMITS[sensor_type]
+            if value < qc_min or value > qc_max:
+                _LOGGER.debug(
+                    "QC: Rejected %s reading %.2f (reason: out of range [%.1f-%.1f])",
+                    sensor_id, value, qc_min, qc_max,
+                )
+                return None
+        return value
 
     async def _get_historical_value(
         self,
         sensor_id: str,
-        default: float | None = 0.0
+        default: float | None = 0.0,
+        sensor_type: str | None = None,
     ) -> float | None:
-        """Get last known good value from entity registry or return default."""
+        """Get the last known good value from the recorder, or return default.
+
+        The recorded value is converted to the integration's units (using the
+        unit stored with that state, or the entity registry unit as fallback)
+        and passes the same quality control as a live reading.
+        """
         try:
-            # Try to get the entity from entity registry
             entity_reg = er.async_get(self.hass)
             entity_entry = entity_reg.async_get(sensor_id)
 
             if entity_entry:
-                # Try to get last state from recorder
                 recorder = get_instance(self.hass)
                 if recorder:
-                    # Get last valid state from history (last 24 hours)
-                    end_time = datetime.now()
+                    # Recorder expects timezone-aware UTC datetimes
+                    end_time = dt_util.utcnow()
                     start_time = end_time - timedelta(hours=24)
 
                     states = await recorder.async_add_executor_job(
@@ -322,25 +382,32 @@ class LocalWeatherForecastEntity(RestoreEntity, SensorEntity):
                         sensor_id
                     )
 
+                    registry_unit = getattr(entity_entry, "unit_of_measurement", None)
                     if states and sensor_id in states:
-                        # Get the most recent valid state
+                        # Most recent valid state first
                         for state in reversed(states[sensor_id]):
-                            if state.state not in ("unknown", "unavailable", None):
-                                try:
-                                    value = float(str(state.state))
-                                    _LOGGER.debug(
-                                        f"Retrieved historical value {value} for {sensor_id}"
-                                    )
-                                    return value
-                                except (ValueError, TypeError):
-                                    continue
+                            if state.state in ("unknown", "unavailable", None):
+                                continue
+                            try:
+                                raw = float(str(state.state))
+                            except (ValueError, TypeError):
+                                continue
+                            unit = state.attributes.get("unit_of_measurement") or registry_unit
+                            value = self._convert_and_validate(raw, unit, sensor_type, sensor_id)
+                            if value is None:
+                                continue
+                            _LOGGER.debug(
+                                "Retrieved historical value %s for %s (raw %s %s)",
+                                value, sensor_id, raw, unit,
+                            )
+                            return value
 
             _LOGGER.debug(
-                f"No historical data found for {sensor_id}, using default {default}"
+                "No historical data found for %s, using default %s", sensor_id, default
             )
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             _LOGGER.error(
-                f"Error retrieving historical data for {sensor_id}: {e}"
+                "Error retrieving historical data for %s: %s", sensor_id, e
             )
 
         return default
@@ -382,9 +449,9 @@ class LocalForecastMainSensor(LocalWeatherForecastEntity):
         # Also track internal sensors - they update independently and feed into Zambretti
         # and temperature forecast calculations
         sensors_to_track += [
-            "sensor.local_forecast_pressurechange",
-            "sensor.local_forecast_temperaturechange",
-            "sensor.local_forecast_zambretti_detail",
+            resolve_entity_id(self.hass, "sensor.local_forecast_pressurechange"),
+            resolve_entity_id(self.hass, "sensor.local_forecast_temperaturechange"),
+            resolve_entity_id(self.hass, "sensor.local_forecast_zambretti_detail"),
         ]
 
         self.async_on_remove(
@@ -435,7 +502,7 @@ class LocalForecastMainSensor(LocalWeatherForecastEntity):
         else:
             # Sensor provides station pressure (QFE) - need to convert
             # Use 1h rolling average temperature to prevent QNH artifacts from rapid temp changes
-            now = datetime.now()
+            now = dt_util.utcnow()
             self._temp_history.append((now, temperature or 15.0))
             cutoff = now - timedelta(minutes=60)
             self._temp_history = [(ts, t) for ts, t in self._temp_history if ts > cutoff]
@@ -447,7 +514,7 @@ class LocalForecastMainSensor(LocalWeatherForecastEntity):
 
         # Get pressure change from statistics sensor
         pressure_change = await self._get_sensor_value(
-            "sensor.local_forecast_pressurechange",  # Match original YAML entity_id
+            resolve_entity_id(self.hass, "sensor.local_forecast_pressurechange"),  # Match original YAML entity_id
             default=0.0,
             use_history=False
         )
@@ -510,7 +577,7 @@ class LocalForecastMainSensor(LocalWeatherForecastEntity):
         Returns: [predicted_temp, interval_index] where interval: 0=first_time, 1=second_time, -1=unavailable
         """
         # Get temperature change sensor
-        temp_change_sensor = self.hass.states.get("sensor.local_forecast_temperaturechange")
+        temp_change_sensor = self.hass.states.get(resolve_entity_id(self.hass, "sensor.local_forecast_temperaturechange"))
         if not temp_change_sensor or temp_change_sensor.state in ("unknown", "unavailable"):
             _LOGGER.debug(
                 f"Temperature change sensor not available: {temp_change_sensor.state if temp_change_sensor else 'not found'}"
@@ -524,7 +591,7 @@ class LocalForecastMainSensor(LocalWeatherForecastEntity):
             return ["unavailable", -1]
 
         # Get Zambretti detail sensor for timing information
-        zambretti_detail = self.hass.states.get("sensor.local_forecast_zambretti_detail")
+        zambretti_detail = self.hass.states.get(resolve_entity_id(self.hass, "sensor.local_forecast_zambretti_detail"))
         if not zambretti_detail or zambretti_detail.state in ("unknown", "unavailable"):
             _LOGGER.debug(
                 f"Zambretti detail sensor not available: {zambretti_detail.state if zambretti_detail else 'not found'}"
@@ -568,7 +635,10 @@ class LocalForecastMainSensor(LocalWeatherForecastEntity):
         longitude = self.hass.config.longitude
 
         # Get forecast code for forecast-aware temperature (from Zambretti detail)
-        forecast_code = attrs.get("zambretti_number", 13)  # Default to middle value (13 = "Showery, bright intervals")
+        # The detail sensor exposes the code as "forecast_number" (there is no
+        # "zambretti_number" attribute; reading that key always fell back to 13
+        # = "unsettled", which biased the short-term temperature cold).
+        forecast_code = attrs.get("forecast_number", 13)
         _LOGGER.debug(f"Using forecast code {forecast_code} for temperature bias")
 
         # Try to get first_time
@@ -819,7 +889,7 @@ class LocalForecastPressureSensor(LocalWeatherForecastEntity):
 
     async def _update_from_main(self):
         """Update from main sensor."""
-        main_sensor = self.hass.states.get("sensor.local_forecast")
+        main_sensor = self.hass.states.get(resolve_entity_id(self.hass, "sensor.local_forecast"))
         if main_sensor and main_sensor.state != "unknown":
             p0 = main_sensor.attributes.get("p0")
             if p0 is not None:
@@ -873,7 +943,7 @@ class LocalForecastTemperatureSensor(LocalWeatherForecastEntity):
 
     async def _update_from_main(self):
         """Update from main sensor."""
-        main_sensor = self.hass.states.get("sensor.local_forecast")
+        main_sensor = self.hass.states.get(resolve_entity_id(self.hass, "sensor.local_forecast"))
         if main_sensor and main_sensor.state != "unknown":
             temp = main_sensor.attributes.get("temperature")
             if temp is not None:
@@ -891,6 +961,13 @@ class LocalForecastTemperatureSensor(LocalWeatherForecastEntity):
 
 class LocalForecastPressureChangeSensor(LocalWeatherForecastEntity):
     """Pressure change statistics sensor."""
+
+    # The rolling history is needed only for restore after restart (restore
+    # state keeps all attributes); don't write it to the recorder database
+    # on every state change.
+    _unrecorded_attributes = frozenset(
+        {"history", "history_count", "oldest_reading", "newest_reading"}
+    )
 
     def __init__(self, hass: HomeAssistant, config_entry: ConfigEntry) -> None:
         """Initialize the sensor."""
@@ -910,10 +987,10 @@ class LocalForecastPressureChangeSensor(LocalWeatherForecastEntity):
         pressure_type = config_entry.data.get(CONF_PRESSURE_TYPE, DEFAULT_PRESSURE_TYPE)
         if pressure_type == PRESSURE_TYPE_RELATIVE:
             self._use_qfe = False
-            self._source_sensor_id = "sensor.local_forecast_pressure"
+            self._source_sensor_id = resolve_entity_id(self.hass, "sensor.local_forecast_pressure")
         else:
             self._use_qfe = True
-            self._source_sensor_id = config_entry.data.get(CONF_PRESSURE_SENSOR, "sensor.local_forecast_pressure")
+            self._source_sensor_id = config_entry.data.get(CONF_PRESSURE_SENSOR, resolve_entity_id(self.hass, "sensor.local_forecast_pressure"))
 
     async def async_added_to_hass(self) -> None:
         """When entity is added to hass."""
@@ -930,7 +1007,7 @@ class LocalForecastPressureChangeSensor(LocalWeatherForecastEntity):
                     for entry in last_state.attributes["history"]:
                         try:
                             # entry format: [timestamp_iso, pressure_value]
-                            timestamp = datetime.fromisoformat(entry[0])
+                            timestamp = _parse_history_timestamp(entry[0])
                             pressure = float(entry[1])
                             restored_history.append((timestamp, pressure))
                         except (ValueError, TypeError, IndexError):
@@ -987,7 +1064,7 @@ class LocalForecastPressureChangeSensor(LocalWeatherForecastEntity):
                         unit = pressure_sensor.attributes.get("unit_of_measurement")
                         if unit and unit != UnitOfPressure.HPA:
                             pressure = UnitConverter.convert_pressure(pressure, unit)
-                    timestamp = datetime.now()
+                    timestamp = dt_util.utcnow()
                     self._history.append((timestamp, pressure))
                     _LOGGER.debug(
                         f"Pressure change sensor initialized with {pressure} hPa at {timestamp}"
@@ -1009,7 +1086,7 @@ class LocalForecastPressureChangeSensor(LocalWeatherForecastEntity):
                     if unit and unit != UnitOfPressure.HPA:
                         pressure = UnitConverter.convert_pressure(pressure, unit)
 
-                timestamp = datetime.now()
+                timestamp = dt_util.utcnow()
 
                 # AWS Quality Control: reject invalid readings
                 if math.isnan(pressure) or math.isinf(pressure):
@@ -1110,6 +1187,13 @@ class LocalForecastPressureChangeSensor(LocalWeatherForecastEntity):
 class LocalForecastTemperatureChangeSensor(LocalWeatherForecastEntity):
     """Temperature change statistics sensor."""
 
+    # The rolling history is needed only for restore after restart (restore
+    # state keeps all attributes); don't write it to the recorder database
+    # on every state change.
+    _unrecorded_attributes = frozenset(
+        {"history", "history_count", "oldest_reading", "newest_reading"}
+    )
+
     def __init__(self, hass: HomeAssistant, config_entry: ConfigEntry) -> None:
         """Initialize the sensor."""
         super().__init__(hass, config_entry)
@@ -1137,7 +1221,7 @@ class LocalForecastTemperatureChangeSensor(LocalWeatherForecastEntity):
                     for entry in last_state.attributes["history"]:
                         try:
                             # entry format: [timestamp_iso, temperature_value]
-                            timestamp = datetime.fromisoformat(entry[0])
+                            timestamp = _parse_history_timestamp(entry[0])
                             temperature = float(entry[1])
                             restored_history.append((timestamp, temperature))
                         except (ValueError, TypeError, IndexError):
@@ -1155,18 +1239,18 @@ class LocalForecastTemperatureChangeSensor(LocalWeatherForecastEntity):
         self.async_on_remove(
             async_track_state_change_event(
                 self.hass,
-                ["sensor.local_forecast_temperature"],
+                [resolve_entity_id(self.hass, "sensor.local_forecast_temperature")],
                 self._handle_temperature_update,
             )
         )
 
         # Add initial temperature value to history (only if history is empty)
         if not self._history:
-            temp_sensor = self.hass.states.get("sensor.local_forecast_temperature")
+            temp_sensor = self.hass.states.get(resolve_entity_id(self.hass, "sensor.local_forecast_temperature"))
             if temp_sensor and temp_sensor.state not in ("unknown", "unavailable"):
                 try:
                     temperature = float(temp_sensor.state)
-                    timestamp = datetime.now()
+                    timestamp = dt_util.utcnow()
                     self._history.append((timestamp, temperature))
                     _LOGGER.debug(
                         f"Temperature change sensor initialized with {temperature}°C at {timestamp}"
@@ -1181,7 +1265,7 @@ class LocalForecastTemperatureChangeSensor(LocalWeatherForecastEntity):
         if new_state and new_state.state not in ("unknown", "unavailable"):
             try:
                 temperature = float(new_state.state)
-                timestamp = datetime.now()
+                timestamp = dt_util.utcnow()
 
                 # QC checks: reject invalid readings
                 if math.isnan(temperature) or math.isinf(temperature):
@@ -1347,7 +1431,7 @@ class LocalForecastZambrettiDetailSensor(LocalWeatherForecastEntity):
 
             # SYNC: Re-synchronize reference time from pressure change sensor
             # This ensures consistent timing even during periodic updates
-            pressure_change_sensor = self.hass.states.get("sensor.local_forecast_pressurechange")
+            pressure_change_sensor = self.hass.states.get(resolve_entity_id(self.hass, "sensor.local_forecast_pressurechange"))
             if pressure_change_sensor and pressure_change_sensor.last_updated:
                 # Only update if pressure sensor was updated more recently
                 if self._last_update_time is None or pressure_change_sensor.last_updated > self._last_update_time:
@@ -1383,7 +1467,7 @@ class LocalForecastZambrettiDetailSensor(LocalWeatherForecastEntity):
 
     async def _update_from_main(self):
         """Update from main sensor."""
-        main_sensor = self.hass.states.get("sensor.local_forecast")
+        main_sensor = self.hass.states.get(resolve_entity_id(self.hass, "sensor.local_forecast"))
         if not main_sensor or main_sensor.state in ("unknown", "unavailable"):
             return
 
@@ -1423,7 +1507,7 @@ class LocalForecastZambrettiDetailSensor(LocalWeatherForecastEntity):
 
         # Try to get pressure change sensor's last update time as reference
         # This is when the forecast was actually calculated
-        pressure_change_sensor = self.hass.states.get("sensor.local_forecast_pressurechange")
+        pressure_change_sensor = self.hass.states.get(resolve_entity_id(self.hass, "sensor.local_forecast_pressurechange"))
         if pressure_change_sensor and pressure_change_sensor.last_updated:
             reference_time = pressure_change_sensor.last_updated
         else:
@@ -1672,7 +1756,7 @@ class LocalForecastNegZamDetailSensor(LocalWeatherForecastEntity):
 
             # SYNC: Re-synchronize reference time from pressure change sensor
             # This ensures consistent timing even during periodic updates
-            pressure_change_sensor = self.hass.states.get("sensor.local_forecast_pressurechange")
+            pressure_change_sensor = self.hass.states.get(resolve_entity_id(self.hass, "sensor.local_forecast_pressurechange"))
             if pressure_change_sensor and pressure_change_sensor.last_updated:
                 # Only update if pressure sensor was updated more recently
                 if self._last_update_time is None or pressure_change_sensor.last_updated > self._last_update_time:
@@ -1708,7 +1792,7 @@ class LocalForecastNegZamDetailSensor(LocalWeatherForecastEntity):
 
     async def _update_from_main(self):
         """Update from main sensor."""
-        main_sensor = self.hass.states.get("sensor.local_forecast")
+        main_sensor = self.hass.states.get(resolve_entity_id(self.hass, "sensor.local_forecast"))
         if not main_sensor or main_sensor.state in ("unknown", "unavailable"):
             return
 
@@ -1748,7 +1832,7 @@ class LocalForecastNegZamDetailSensor(LocalWeatherForecastEntity):
 
         # Try to get pressure change sensor's last update time as reference
         # This is when the forecast was actually calculated
-        pressure_change_sensor = self.hass.states.get("sensor.local_forecast_pressurechange")
+        pressure_change_sensor = self.hass.states.get(resolve_entity_id(self.hass, "sensor.local_forecast_pressurechange"))
         if pressure_change_sensor and pressure_change_sensor.last_updated:
             reference_time = pressure_change_sensor.last_updated
         else:
@@ -1965,10 +2049,10 @@ class LocalForecastEnhancedSensor(LocalWeatherForecastEntity):
 
         # Track weather entity and main sensor changes for automatic updates
         entities_to_track = [
-            "weather.local_weather_forecast_weather",  # Weather entity
-            "sensor.local_forecast",  # Main forecast sensor
-            "sensor.local_forecast_zambretti_detail",  # Detail sensor with 10-min timer
-            "sensor.local_forecast_neg_zam_detail",    # Detail sensor with 10-min timer
+            resolve_entity_id(self.hass, "weather.local_weather_forecast_weather"),  # Weather entity
+            resolve_entity_id(self.hass, "sensor.local_forecast"),  # Main forecast sensor
+            resolve_entity_id(self.hass, "sensor.local_forecast_zambretti_detail"),  # Detail sensor with 10-min timer
+            resolve_entity_id(self.hass, "sensor.local_forecast_neg_zam_detail"),    # Detail sensor with 10-min timer
         ]
 
         # Track ALL configured sensors for automatic updates
@@ -2048,8 +2132,8 @@ class LocalForecastEnhancedSensor(LocalWeatherForecastEntity):
         _LOGGER.debug(f"Enhanced: Using forecast model: {forecast_model}")
 
         # Get base forecasts from detail sensors (they update independently)
-        zambretti_sensor = self.hass.states.get("sensor.local_forecast_zambretti_detail")
-        negretti_sensor = self.hass.states.get("sensor.local_forecast_neg_zam_detail")
+        zambretti_sensor = self.hass.states.get(resolve_entity_id(self.hass, "sensor.local_forecast_zambretti_detail"))
+        negretti_sensor = self.hass.states.get(resolve_entity_id(self.hass, "sensor.local_forecast_neg_zam_detail"))
 
         if zambretti_sensor and zambretti_sensor.state not in ("unknown", "unavailable"):
             # ✅ SIMPLIFIED: Format is now [text, code]
@@ -2079,7 +2163,7 @@ class LocalForecastEnhancedSensor(LocalWeatherForecastEntity):
         dewpoint = None
         humidity = None
 
-        weather_entity = self.hass.states.get("weather.local_weather_forecast_weather")
+        weather_entity = self.hass.states.get(resolve_entity_id(self.hass, "weather.local_weather_forecast_weather"))
         if weather_entity and weather_entity.state not in ("unknown", "unavailable"):
             # Get temperature from weather entity
             temp_attr = weather_entity.attributes.get("temperature")
@@ -2239,7 +2323,7 @@ class LocalForecastEnhancedSensor(LocalWeatherForecastEntity):
             # FORECAST_MODEL_ENHANCED - Use combined_model.py
             # Get current pressure for anticyclone detection
             current_pressure = 1013.25  # Default
-            pressure_sensor = self.hass.states.get("sensor.local_forecast_pressure")
+            pressure_sensor = self.hass.states.get(resolve_entity_id(self.hass, "sensor.local_forecast_pressure"))
             if pressure_sensor and pressure_sensor.state not in ("unknown", "unavailable", None):
                 try:
                     current_pressure = float(pressure_sensor.state)
@@ -2247,7 +2331,7 @@ class LocalForecastEnhancedSensor(LocalWeatherForecastEntity):
                     pass
 
             # Get pressure change
-            pressure_change_sensor = self.hass.states.get("sensor.local_forecast_pressurechange")
+            pressure_change_sensor = self.hass.states.get(resolve_entity_id(self.hass, "sensor.local_forecast_pressurechange"))
             pressure_change = 0.0
             if pressure_change_sensor and pressure_change_sensor.state not in ("unknown", "unavailable", None):
                 try:
@@ -2277,6 +2361,37 @@ class LocalForecastEnhancedSensor(LocalWeatherForecastEntity):
                 zambretti_weight=zambretti_weight,
                 lang_index=get_language_index(self.hass)
             )
+
+        # Get convective storm risk (búrka)
+        convective_risk = "none"
+        current_pressure = None
+        pressure_sensor_id = self.config_entry.options.get(CONF_PRESSURE_SENSOR) or self.config_entry.data.get(CONF_PRESSURE_SENSOR)
+        if pressure_sensor_id:
+            pressure_sensor = self.hass.states.get(resolve_entity_id(self.hass, "sensor.local_forecast_pressure"))
+            if pressure_sensor and pressure_sensor.state not in ("unknown", "unavailable"):
+                try:
+                    current_pressure = float(pressure_sensor.state)
+                except (ValueError, TypeError):
+                    pass
+        if temp is not None and humidity is not None and current_pressure is not None:
+            current_hour = dt_util.now().hour
+            conv_pressure_change = None
+            pc_state = self.hass.states.get(resolve_entity_id(self.hass, "sensor.local_forecast_pressurechange"))
+            if pc_state and pc_state.state not in ("unknown", "unavailable"):
+                try:
+                    conv_pressure_change = float(pc_state.state)
+                except (ValueError, TypeError):
+                    pass
+            convective_risk = get_convective_risk(
+                temp, humidity, current_pressure, current_hour, dewpoint,
+                pressure_change=conv_pressure_change,
+            )
+            if convective_risk != "none":
+                risk_key = f"convective_risk_{convective_risk}"
+                dewpoint_str = f"{dewpoint:.1f}" if dewpoint is not None else "?"
+                adjustments.append(risk_key)
+                adjustment_details.append(get_adjustment_text(self.hass, risk_key, dewpoint_str))
+                _LOGGER.debug(f"Enhanced: Convective risk={convective_risk} (Td={dewpoint_str}°C)")
 
         # Add adjustments to forecast text
         if adjustment_details:
@@ -2319,7 +2434,7 @@ class LocalForecastEnhancedSensor(LocalWeatherForecastEntity):
         snow_risk = "none"
         if temp is not None and temp <= 4 and dewpoint is not None and humidity is not None:
             # Get rain probability if available for better snow risk assessment
-            rain_prob_sensor = self.hass.states.get("sensor.local_forecast_rain_probability")
+            rain_prob_sensor = self.hass.states.get(resolve_entity_id(self.hass, "sensor.local_forecast_rain_probability"))
             rain_prob = None
             if rain_prob_sensor and rain_prob_sensor.state not in ("unknown", "unavailable", None):
                 try:
@@ -2341,28 +2456,6 @@ class LocalForecastEnhancedSensor(LocalWeatherForecastEntity):
                 f"Enhanced: Frost risk={frost_risk} (temp={temp:.1f}°C, dewpoint={dewpoint:.1f}°C, "
                 f"wind_speed={wind_speed:.1f} m/s)"
             )
-
-        # Get convective storm risk (búrka)
-        convective_risk = "none"
-        current_pressure = None
-        pressure_sensor_id = self.config_entry.options.get(CONF_PRESSURE_SENSOR) or self.config_entry.data.get(CONF_PRESSURE_SENSOR)
-        if pressure_sensor_id:
-            pressure_sensor = self.hass.states.get("sensor.local_forecast_pressure")
-            if pressure_sensor and pressure_sensor.state not in ("unknown", "unavailable"):
-                try:
-                    current_pressure = float(pressure_sensor.state)
-                except (ValueError, TypeError):
-                    pass
-        if temp is not None and humidity is not None and current_pressure is not None:
-            from datetime import datetime as _dt
-            current_hour = _dt.now().hour
-            convective_risk = get_convective_risk(temp, humidity, current_pressure, current_hour, dewpoint)
-            if convective_risk != "none":
-                risk_key = f"convective_risk_{convective_risk}"
-                dewpoint_str = f"{dewpoint:.1f}" if dewpoint is not None else "?"
-                adjustments.append(risk_key)
-                adjustment_details.append(get_adjustment_text(self.hass, risk_key, dewpoint_str))
-                _LOGGER.debug(f"Enhanced: Convective risk={convective_risk} (Td={dewpoint_str}°C)")
 
         self._state = enhanced_text
         _LOGGER.debug(f"Enhanced: Setting state to: {enhanced_text}")
@@ -2428,8 +2521,8 @@ class LocalForecastRainProbabilitySensor(LocalWeatherForecastEntity):
 
         # Track detail sensors for updates
         sensors_to_track = [
-            "sensor.local_forecast_zambretti_detail",
-            "sensor.local_forecast_neg_zam_detail",
+            resolve_entity_id(self.hass, "sensor.local_forecast_zambretti_detail"),
+            resolve_entity_id(self.hass, "sensor.local_forecast_neg_zam_detail"),
         ]
 
         # Add optional sensors if configured
@@ -2489,8 +2582,8 @@ class LocalForecastRainProbabilitySensor(LocalWeatherForecastEntity):
         _LOGGER.debug(f"RainProb: Using forecast model: {forecast_model}")
 
         # Get detail sensors
-        zambretti_sensor = self.hass.states.get("sensor.local_forecast_zambretti_detail")
-        negretti_sensor = self.hass.states.get("sensor.local_forecast_neg_zam_detail")
+        zambretti_sensor = self.hass.states.get(resolve_entity_id(self.hass, "sensor.local_forecast_zambretti_detail"))
+        negretti_sensor = self.hass.states.get(resolve_entity_id(self.hass, "sensor.local_forecast_neg_zam_detail"))
 
         # ✅ ALWAYS load BOTH probabilities (sensors run independently)
         # Only base_probability calculation respects model selection
@@ -2540,7 +2633,7 @@ class LocalForecastRainProbabilitySensor(LocalWeatherForecastEntity):
 
             # Get current pressure
             current_pressure = 1013.25  # Default
-            pressure_sensor = self.hass.states.get("sensor.local_forecast_pressure")
+            pressure_sensor = self.hass.states.get(resolve_entity_id(self.hass, "sensor.local_forecast_pressure"))
             if pressure_sensor and pressure_sensor.state not in ("unknown", "unavailable", None):
                 try:
                     current_pressure = float(pressure_sensor.state)
@@ -2548,7 +2641,7 @@ class LocalForecastRainProbabilitySensor(LocalWeatherForecastEntity):
                     pass
 
             # Get pressure change
-            pressure_change_sensor = self.hass.states.get("sensor.local_forecast_pressurechange")
+            pressure_change_sensor = self.hass.states.get(resolve_entity_id(self.hass, "sensor.local_forecast_pressurechange"))
             pressure_change = 0.0
             if pressure_change_sensor and pressure_change_sensor.state not in ("unknown", "unavailable", None):
                 try:
@@ -2595,28 +2688,11 @@ class LocalForecastRainProbabilitySensor(LocalWeatherForecastEntity):
             self.config_entry.data.get(CONF_TEMPERATURE_SENSOR) or "", 15.0, sensor_type="temperature"
         )
 
-        # Enhanced sensors are in options, not data!
+        # Humidity is used only for the snow/rain icon decision below
         humidity_sensor = self.config_entry.options.get(CONF_HUMIDITY_SENSOR) or self.config_entry.data.get(CONF_HUMIDITY_SENSOR) or ""
-        _LOGGER.debug(f"RainProb: Config humidity sensor = {humidity_sensor}")
         humidity = None
         if humidity_sensor:
-            _LOGGER.debug(f"RainProb: Fetching humidity from {humidity_sensor}")
             humidity = await self._get_sensor_value(humidity_sensor, None, use_history=True, sensor_type="humidity")
-            _LOGGER.debug(f"RainProb: Humidity value = {humidity}")
-        else:
-            _LOGGER.debug("RainProb: No humidity sensor configured!")
-
-        # Calculate dewpoint spread
-        dewpoint_spread = None
-        if temp is not None and humidity is not None:
-            # Type guard - ensure we have valid float values
-            if isinstance(temp, (int, float)) and isinstance(humidity, (int, float)):
-                dewpoint = calculate_dewpoint(temp, humidity)
-                if dewpoint is not None:
-                    dewpoint_spread = temp - dewpoint
-                    _LOGGER.debug(f"RainProb: Calculated dewpoint_spread={dewpoint_spread}")
-        else:
-            _LOGGER.debug(f"RainProb: Cannot calculate dewpoint - temp={temp}, humidity={humidity}")
 
         # ✅ FIXED v3.1.17: Removed duplicate enhancement layer
         # Zambretti/Negretti already use RainProbabilityCalculator (pressure/trend adjustments)
@@ -2640,8 +2716,11 @@ class LocalForecastRainProbabilitySensor(LocalWeatherForecastEntity):
             f"final={probability:.0f}%"
         )
         
-        # Determine confidence based on model consensus
-        if abs(zambretti_prob - negretti_prob) <= 15:
+        # Determine confidence based on model consensus (only meaningful when
+        # both models are combined; a single selected model has no disagreement)
+        if forecast_model in (FORECAST_MODEL_ZAMBRETTI, FORECAST_MODEL_NEGRETTI):
+            confidence = "high"
+        elif abs(zambretti_prob - negretti_prob) <= 15:
             confidence = "high"  # Models agree
         elif abs(zambretti_prob - negretti_prob) <= 30:
             confidence = "medium"  # Some disagreement
@@ -2697,7 +2776,7 @@ class LocalForecastRainProbabilitySensor(LocalWeatherForecastEntity):
 
         # Get snow risk from enhanced sensor for consistent snow detection
         snow_risk = None
-        enhanced_sensor = self.hass.states.get("sensor.local_forecast_enhanced")
+        enhanced_sensor = self.hass.states.get(resolve_entity_id(self.hass, "sensor.local_forecast_enhanced"))
         if enhanced_sensor and enhanced_sensor.state not in ("unknown", "unavailable", None):
             try:
                 enhanced_attrs = enhanced_sensor.attributes or {}
@@ -2778,20 +2857,3 @@ class LocalForecastRainProbabilitySensor(LocalWeatherForecastEntity):
             "negretti_probability": round(negretti_prob),
         }
 
-    def _get_factors_used(self, forecast_model, humidity, dewpoint_spread):
-        """Get list of factors used in calculation based on selected model."""
-        # ✅ FIXED v3.1.10: Show only factors from selected model
-        factors = []
-
-        if forecast_model == FORECAST_MODEL_ZAMBRETTI:
-            factors.append("Zambretti")
-        elif forecast_model == FORECAST_MODEL_NEGRETTI:
-            factors.append("Negretti-Zambra")
-        else:  # Enhanced
-            factors.extend(["Zambretti", "Negretti-Zambra"])
-
-        if humidity is not None:
-            factors.append("Humidity")
-        if dewpoint_spread is not None:
-            factors.append("Dewpoint spread")
-        return factors

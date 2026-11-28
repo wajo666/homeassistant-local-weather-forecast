@@ -367,7 +367,8 @@ class TestConvectiveLightningRainy:
         from custom_components.local_weather_forecast.const import CONVECTIVE_RISK_HIGH, CONVECTIVE_RISK_LOW
 
         risk = get_convective_risk(
-            temperature=19.0, humidity=57.0, pressure=1015.0, hour=18, dewpoint=10.5
+            temperature=19.0, humidity=57.0, pressure=1015.0, hour=18, dewpoint=10.5,
+            pressure_change=-1.5,  # marginal moisture counts only with falling pressure
         )
         assert risk == CONVECTIVE_RISK_LOW
         assert risk != CONVECTIVE_RISK_HIGH

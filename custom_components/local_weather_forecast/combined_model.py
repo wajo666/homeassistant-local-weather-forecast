@@ -34,16 +34,16 @@ def calculate_combined_forecast_with_time(
     humidity: float | None = None,
 ) -> tuple[int, float, float, bool]:
     """Calculate Combined forecast WITH TIME DECAY.
-    
+
     This is the enhanced version that applies TIME DECAY weighting over the
     forecast horizon. Weights dynamically adjust based on how far into the
     future we're forecasting:
     - Near term (0-6h): Trust current conditions (base weights)
     - Mid term (6-12h): Gradual transition
     - Long term (12-24h): Move toward balanced weighting (trends matter more)
-    
+
     NEW in v3.1.12: Adds hours_ahead parameter for dynamic weighting.
-    
+
     Args:
         zambretti_result: [text, code] from Zambretti
         negretti_result: [text, code] from Negretti
@@ -51,7 +51,7 @@ def calculate_combined_forecast_with_time(
         pressure_change: Pressure change in hPa
         hours_ahead: Hours into future (0-24+) - enables TIME DECAY
         source: Source identifier for logging
-        
+
     Returns:
         Tuple of:
         - forecast_number: Selected forecast number/code (0-25)
@@ -62,15 +62,15 @@ def calculate_combined_forecast_with_time(
     # Extract forecast numbers/codes
     zambretti_num = zambretti_result[1] if len(zambretti_result) > 1 else 0
     negretti_num = negretti_result[1] if len(negretti_result) > 1 else 0
-    
+
     # Calculate dynamic weights WITH TIME DECAY
     zambretti_weight, negretti_weight, reason = _calculate_weights_with_time_decay(
         current_pressure, pressure_change, hours_ahead
     )
-    
+
     # Check consensus (models agree within ±1)
     consensus = abs(zambretti_num - negretti_num) <= 1
-    
+
     # Select forecast based on weights and consensus
     if consensus:
         # Models agree - use Zambretti (more detailed text)
@@ -105,13 +105,13 @@ def calculate_combined_forecast_with_time(
                     f"🛡️ Sanity check L2: humidity={humidity}%% → capped to {forecast_number}"
                 )
         # Level 3: No sensors — skip, rely on threshold fixes
-    
+
     _LOGGER.debug(
         f"🎯 {source}: P={current_pressure:.1f} hPa, ΔP={pressure_change:+.1f} hPa → "
         f"{reason} → Z:{zambretti_weight:.0%}/N:{negretti_weight:.0%} → "
         f"{decision} → forecast_code={forecast_number}"
     )
-    
+
     return (
         forecast_number,
         zambretti_weight,
@@ -128,13 +128,13 @@ def calculate_combined_forecast(
     source: str = "CombinedModel"
 ) -> tuple[int, float, float, bool]:
     """Calculate Combined forecast using dynamic weighting.
-    
+
     BACKWARD COMPATIBILITY: This function is kept for existing code that
     doesn't need TIME DECAY (e.g., sensor.py for current state).
-    
+
     Internally calls calculate_combined_forecast_with_time() with hours_ahead=0,
     which means NO time decay is applied - uses base weights only.
-    
+
     For hourly forecasts with TIME DECAY, use calculate_combined_forecast_with_time()
     directly with the appropriate hours_ahead parameter.
 
@@ -231,43 +231,43 @@ def _calculate_weights_with_time_decay(
     hours_ahead: int = 0
 ) -> tuple[float, float, str]:
     """Calculate dynamic weights with TIME DECAY over forecast horizon.
-    
+
     This function extends the base weighting system with exponential time decay
     to account for forecast uncertainty growth over time. Near-term forecasts
     (0-6h) trust current conditions, while long-term forecasts (12-24h) gradually
     shift toward balanced weighting as trends become more important than current state.
-    
+
     TIME DECAY Formula:
     - time_decay = exp(-hours_ahead / 12.0)
     - final_weight = base_weight × time_decay + 0.5 × (1 - time_decay)
-    
+
     This causes weights to:
     - Stay close to base weights for 0-6h (current conditions dominate)
     - Gradually transition toward 50/50 for 12-24h (trend importance increases)
-    
+
     Examples:
     - Anticyclone (base Z=10%, N=90%):
       * 0h:  Z=10%, N=90% (trust Negretti - stable)
       * 6h:  Z=26%, N=74% (anticyclone weakening)
       * 12h: Z=35%, N=65% (trend developing)
       * 24h: Z=46%, N=54% (nearly balanced)
-    
+
     - Rapid change (base Z=75%, N=25%):
       * 0h:  Z=75%, N=25% (trust Zambretti - responsive)
       * 6h:  Z=66%, N=34% (change continuing)
       * 12h: Z=59%, N=41% (new equilibrium forming)
       * 24h: Z=53%, N=47% (nearly balanced)
-    
+
     Args:
         current_pressure: Current pressure in hPa
         pressure_change: Pressure change in hPa
         hours_ahead: Hours into future (0-24+)
-        
+
     Returns:
         Tuple of (zambretti_weight, negretti_weight, reason)
     """
     abs_change = abs(pressure_change)
-    
+
     # STEP 1: Calculate BASE weights (same logic as _calculate_weights)
     if current_pressure > 1030:
         # Anticyclone detection
@@ -294,7 +294,7 @@ def _calculate_weights_with_time_decay(
         else:
             base_zambretti_weight = 0.10
             reason_base = f"stable pressure (ΔP={pressure_change:+.1f})"
-    
+
     # STEP 2: Apply TIME DECAY
     # Exponential decay with half-life of 12 hours
     # - At 0h: decay=1.00 (100% base weight)
@@ -302,7 +302,7 @@ def _calculate_weights_with_time_decay(
     # - At 12h: decay=0.37 (37% base weight, 63% balanced)
     # - At 24h: decay=0.14 (14% base weight, 86% balanced)
     time_decay = math.exp(-hours_ahead / 12.0)
-    
+
     # Blend base weight toward 50/50 balance based on time
     # Near term: Trust base conditions (current state matters)
     # Long term: Move toward balanced (trend matters more)
@@ -310,12 +310,12 @@ def _calculate_weights_with_time_decay(
         base_zambretti_weight * time_decay +  # Current condition influence
         0.5 * (1 - time_decay)                # Balanced baseline (50/50)
     )
-    
+
     negretti_weight = 1.0 - zambretti_weight
-    
+
     # Build detailed reason string for logging
     reason = f"{reason_base} | h={hours_ahead} decay={time_decay:.2f}"
-    
+
     return (zambretti_weight, negretti_weight, reason)
 
 
@@ -375,11 +375,11 @@ def calculate_combined_rain_probability(
     if zambretti_letter is None or not isinstance(zambretti_letter, str) or len(zambretti_letter) == 0:
         _LOGGER.debug(f"Invalid zambretti_letter={zambretti_letter}, using default 'M'")
         zambretti_letter = 'M'
-    
+
     if negretti_letter is None or not isinstance(negretti_letter, str) or len(negretti_letter) == 0:
         _LOGGER.debug(f"Invalid negretti_letter={negretti_letter}, using default 'M'")
         negretti_letter = 'M'
-    
+
     # Import rain probability mapping
     try:
         from .forecast_calculator import RainProbabilityCalculator
@@ -421,32 +421,57 @@ def calculate_combined_rain_probability(
 # PHASE 2: ORCHESTRATION (v3.1.12 - Persistence Extension)
 # ========================
 
+def extrapolate_pressure(
+    current_pressure: float,
+    pressure_change_3h: float | None,
+    hours_ahead: int,
+    damping: float = 0.9,
+) -> float:
+    """Extrapolate sea-level pressure from the 3-hour tendency.
+
+    The current tendency is continued with exponential damping (10 %/h), so
+    the forecast follows the trend for the first hours and then levels off
+    instead of drifting without limit. The total change is capped at ±15 hPa.
+    """
+    try:
+        p0 = float(current_pressure)
+    except (TypeError, ValueError):
+        return 1013.25
+    try:
+        rate = float(pressure_change_3h or 0.0) / 3.0  # hPa per hour
+    except (TypeError, ValueError):
+        rate = 0.0
+    change = sum(rate * (damping ** h) for h in range(max(0, int(hours_ahead))))
+    change = max(-15.0, min(15.0, change))
+    return round(p0 + change, 1)
+
+
 def generate_enhanced_hourly_forecast(
     weather_data: dict,
     hours: int = 24,
     lang_index: int = 1
 ) -> list[dict]:
     """Generate enhanced hourly forecast with optimal model selection.
-    
+
     Orchestration Strategy (v3.1.12):
     - Hour 0: Persistence (98% accuracy)
     - Hours 1-3: WMO Simple nowcasting (90% accuracy)
     - Hours 4-6: Blended WMO→TIME DECAY transition
     - Hours 7+: Zambretti/Negretti with TIME DECAY (84% accuracy)
-    
+
     Args:
         weather_data: Dict with weather sensor data
         hours: Number of hours to forecast (default 24)
         lang_index: Language index for forecast text
-        
+
     Returns:
         List of hourly forecast dicts
     """
     from datetime import timedelta
-    
+
     forecasts = []
     start_time = weather_data.get("start_time")
-    
+
     for hour in range(hours + 1):
         if hour == 0:
             # ═══════════════════════════════════════
@@ -456,7 +481,7 @@ def generate_enhanced_hourly_forecast(
                 calculate_persistence_forecast,
                 get_current_condition_code
             )
-            
+
             # Get current condition code from sensors
             current_code = get_current_condition_code(
                 temperature=weather_data.get("temperature", 15.0),
@@ -465,30 +490,30 @@ def generate_enhanced_hourly_forecast(
                 dewpoint=weather_data.get("dewpoint", 10.0),
                 weather_condition=weather_data.get("condition", "unknown")
             )
-            
+
             # Calculate Persistence forecast
             forecast_result = calculate_persistence_forecast(
                 current_condition_code=current_code,
                 lang_index=lang_index,
                 hours_ahead=0
             )
-            
+
             forecast_text = forecast_result[0]
             forecast_code = forecast_result[1]
             confidence = forecast_result[3]
-            
+
             _LOGGER.debug(
                 f"🎯 Hour {hour}: PERSISTENCE → {forecast_text} "
                 f"(code={forecast_code}, confidence={confidence:.0%})"
             )
-        
+
         elif hour <= 3:
             # ═══════════════════════════════════════
             # HOURS 1-3: WMO SIMPLE (v3.1.12)
             # ═══════════════════════════════════════
             from .wmo_simple import calculate_wmo_simple_forecast
             from .persistence import get_current_condition_code
-            
+
             # Get current condition code
             current_code = get_current_condition_code(
                 temperature=weather_data.get("temperature", 15.0),
@@ -497,7 +522,7 @@ def generate_enhanced_hourly_forecast(
                 dewpoint=weather_data.get("dewpoint", 10.0),
                 weather_condition=weather_data.get("condition", "unknown")
             )
-            
+
             # Calculate WMO Simple forecast
             forecast_result = calculate_wmo_simple_forecast(
                 current_condition_code=current_code,
@@ -505,23 +530,23 @@ def generate_enhanced_hourly_forecast(
                 lang_index=lang_index,
                 hours_ahead=hour
             )
-            
+
             forecast_text = forecast_result[0]
             forecast_code = forecast_result[1]
             confidence = forecast_result[3]
-            
+
             _LOGGER.debug(
                 f"🎯 Hour {hour}: WMO SIMPLE → {forecast_text} "
                 f"(code={forecast_code}, confidence={confidence:.0%})"
             )
-        
+
         elif hour <= 6:
             # ═══════════════════════════════════════
             # HOURS 4-6: BLENDED TRANSITION (v3.1.12)
             # ═══════════════════════════════════════
             from .wmo_simple import calculate_wmo_simple_forecast
             from .persistence import get_current_condition_code
-            
+
             # Get WMO Simple forecast
             current_code = get_current_condition_code(
                 temperature=weather_data.get("temperature", 15.0),
@@ -530,18 +555,18 @@ def generate_enhanced_hourly_forecast(
                 dewpoint=weather_data.get("dewpoint", 10.0),
                 weather_condition=weather_data.get("condition", "unknown")
             )
-            
+
             wmo_result = calculate_wmo_simple_forecast(
                 current_condition_code=current_code,
                 pressure_change_3h=weather_data.get("pressure_change", 0.0),
                 lang_index=lang_index,
                 hours_ahead=hour
             )
-            
+
             # Get TIME DECAY forecast
             zambretti_result = weather_data.get("zambretti_result", ["", 13])
             negretti_result = weather_data.get("negretti_result", ["", 13])
-            
+
             (
                 td_forecast_code,
                 zambretti_weight,
@@ -557,38 +582,38 @@ def generate_enhanced_hourly_forecast(
                 cloud_cover=weather_data.get("cloud_cover"),
                 humidity=weather_data.get("humidity"),
             )
-            
+
             # Blend: linear transition from WMO (h4) to TIME DECAY (h6)
             # h4: 67% WMO, 33% TD
             # h5: 33% WMO, 67% TD
             # h6: 0% WMO, 100% TD
             wmo_weight = max(0.0, (6 - hour) / 3.0)
             td_weight = 1.0 - wmo_weight
-            
+
             # Weighted average of codes
             wmo_code = wmo_result[1]
             blended_code = int(wmo_code * wmo_weight + td_forecast_code * td_weight)
-            
+
             # Get forecast text
             from .forecast_mapping import get_forecast_text
             forecast_text = get_forecast_text(forecast_num=blended_code, lang_index=lang_index)
             forecast_code = blended_code
-            
+
             # Blended confidence
             confidence = wmo_result[3] * wmo_weight + (0.85 if consensus else 0.78) * td_weight
-            
+
             _LOGGER.debug(
                 f"🎯 Hour {hour}: BLEND → {forecast_text} "
                 f"(WMO:{wmo_weight:.0%}, TD:{td_weight:.0%}, confidence={confidence:.0%})"
             )
-        
+
         else:
             # ═══════════════════════════════════════
             # HOURS 7+: TIME DECAY (v3.1.12)
             # ═══════════════════════════════════════
             zambretti_result = weather_data.get("zambretti_result", ["", 13])
             negretti_result = weather_data.get("negretti_result", ["", 13])
-            
+
             (
                 forecast_code,
                 zambretti_weight,
@@ -604,20 +629,20 @@ def generate_enhanced_hourly_forecast(
                 cloud_cover=weather_data.get("cloud_cover"),
                 humidity=weather_data.get("humidity"),
             )
-            
+
             # Get forecast text
             from .forecast_mapping import get_forecast_text
             forecast_text = get_forecast_text(forecast_num=forecast_code, lang_index=lang_index)
-            
+
             # Confidence based on TIME DECAY consensus
             confidence = 0.85 if consensus else 0.78
-            
+
             _LOGGER.debug(
                 f"🎯 Hour {hour}: TIME DECAY → {forecast_text} "
                 f"(Z:{zambretti_weight:.0%}/N:{negretti_weight:.0%}, "
                 f"confidence={confidence:.0%})"
             )
-        
+
         # ═══════════════════════════════════════
         # BUILD HOURLY FORECAST DICT
         # ═══════════════════════════════════════
@@ -638,12 +663,17 @@ def generate_enhanced_hourly_forecast(
                 cloud_cover=weather_data.get("cloud_cover"),
                 solar_radiation=weather_data.get("solar_radiation"),
                 current_month=start_time.month if start_time else None,
+                wind_speed=weather_data.get("wind_speed"),
             ),
-            "pressure": weather_data.get("pressure", 1013.25),
+            "pressure": extrapolate_pressure(
+                weather_data.get("pressure", 1013.25),
+                weather_data.get("pressure_change", 0.0),
+                hour,
+            ),
         }
-        
+
         forecasts.append(forecast_dict)
-    
+
     return forecasts
 
 
@@ -653,14 +683,14 @@ def calculate_temperature_at_hour(
     temp_trend: float = 0.0
 ) -> float:
     """Calculate temperature at future hour (simple linear model).
-    
+
     DEPRECATED: Use calculate_weather_aware_temperature() for better accuracy.
-    
+
     Args:
         hour: Hours ahead (0-24)
         current_temp: Current temperature in °C
         temp_trend: Temperature trend in °C/hour
-        
+
     Returns:
         Estimated temperature in °C
     """
@@ -671,15 +701,15 @@ def calculate_temperature_at_hour(
 
 def _get_forecast_temperature_bias(forecast_code: int) -> float:
     """Get temperature trend bias based on forecast direction.
-    
+
     Forecast direction affects temperature trend:
     - Worsening weather (storms, rain) → cooling bias
     - Improving weather (sunny, clear) → warming bias
     - Stable weather (cloudy) → neutral
-    
+
     Args:
         forecast_code: Forecast code (0-25)
-        
+
     Returns:
         Temperature bias in °C/hour
     """
@@ -689,7 +719,7 @@ def _get_forecast_temperature_bias(forecast_code: int) -> float:
     # 11-15: Unsettled, changeable (DETERIORATING)
     # 16-20: Rain at times (POOR)
     # 21-25: Very wet, stormy (VERY POOR)
-    
+
     if forecast_code <= 5:
         # Settled fine weather - WARMING bias
         # High pressure, clear skies → solar heating
@@ -710,7 +740,7 @@ def _get_forecast_temperature_bias(forecast_code: int) -> float:
         # Very wet, stormy - VERY STRONG COOLING bias
         # Heavy precipitation, strong clouds, evaporative cooling
         return -0.20  # -4.8°C/day very strong cooling
-    
+
     # Note: These biases are ADDED to historical temp_trend
     # Historical trend: short-term inertia (hours)
     # Forecast bias: medium-term tendency (days)
@@ -732,23 +762,20 @@ def calculate_weather_aware_temperature(
     elevation: float | None = None,
 ) -> float:
     """Calculate temperature with weather-aware adjustments.
-    
+
     Combines:
     - Forecast-based trend (from synoptic situation, not local sensor)
     - Diurnal cycle based on actual sun position (not fixed hours!)
     - Weather condition adjustments (rain cooling, solar warming)
-    - Humidity/dewpoint effects (apparent temperature)
-    - Wind chill and heat index
-    - Elevation correction (lapse rate)
-    - Dynamic cloud cover feedback
-    
+    - Humidity effect on night-time cooling
+    - Diurnal amplitude scaled by expected sky cover, humidity and wind
+      (clear calm nights cool much more than cloudy windy ones)
+
     Scientific basis:
     - Numerical models (GFS, ECMWF) use physical equations, not point sensor extrapolation
     - Local temperature trend is unreliable (microclimate, sensor errors, chaotic atmosphere)
     - Forecast bias derived from pressure/weather patterns is more robust
-    - Standard lapse rate: -0.65°C/100m
-    - Wind chill: JAG/TI formula (USA/Canada standard)
-    
+
     Args:
         hour: Hours ahead (0-24)
         current_temp: Current temperature in °C
@@ -761,25 +788,26 @@ def calculate_weather_aware_temperature(
         cloud_cover: Cloud cover % (optional)
         solar_radiation: Solar radiation W/m² (optional)
         current_month: Current month (1-12) for seasonal amplitude (optional, defaults to current)
-        wind_speed: Wind speed in m/s (optional, for wind chill)
-        elevation: Elevation in meters (optional, for lapse rate correction)
-        
+        wind_speed: Wind speed in m/s (optional, scales the diurnal amplitude)
+        elevation: Ignored (kept for backward compatibility). The measured
+            temperature already includes the station elevation.
+
     Returns:
         Predicted temperature in °C
     """
     if hour == 0:
         return current_temp
-    
+
     # ═══════════════════════════════════════
     # 1. FORECAST-ADJUSTED TREND COMPONENT
     # ═══════════════════════════════════════
     # IGNORE historical trend from point sensor (unreliable, microclimate, sensor errors)
     # Use ONLY forecast-based bias derived from synoptic situation
     # This is how numerical weather models (GFS, ECMWF) work
-    
+
     # Forecast direction (improving/worsening) affects temperature trend
     forecast_bias = _get_forecast_temperature_bias(forecast_code)
-    
+
     # ═══════════════════════════════════════
     # 2. FORECAST TREND ACCUMULATION
     # ═══════════════════════════════════════
@@ -787,22 +815,22 @@ def calculate_weather_aware_temperature(
     # Reflects uncertainty increase and synoptic changes
     trend_change = 0.0
     damping = 0.90  # 10% decay per hour
-    
+
     for h in range(hour):
         trend_change += forecast_bias * (damping ** h)
-    
+
     # Cap to prevent extreme values (±6°C over 48h is realistic)
     trend_change = max(-6.0, min(6.0, trend_change))
-    
+
     # ═══════════════════════════════════════
     # 3. DIURNAL CYCLE COMPONENT (SUN-BASED)
     # ═══════════════════════════════════════
     # Use actual sun position based on longitude
     # Maximum temperature: ~2-3h after solar noon
     # Minimum temperature: ~30min before sunrise
-    
+
     current_time = datetime.now(timezone.utc)
-    
+
     # Calculate solar noon based on longitude
     # Handle Mock objects in tests
     try:
@@ -810,50 +838,47 @@ def calculate_weather_aware_temperature(
     except (TypeError, ValueError):
         # Fallback for Mock or invalid longitude
         solar_noon_offset = 0.0
-    
+
     solar_noon_hour = 12.0 + solar_noon_offset  # UTC solar noon
     temp_max_hour = solar_noon_hour + 2.0  # Temp max 2h after solar noon
-    
+
     # Sunrise approximation (simplified)
     sunrise_hour = solar_noon_hour - 6.0  # ~6h before solar noon
     temp_min_hour = sunrise_hour - 0.5  # Temp min before sunrise
-    
-    # Calculate amplitude (seasonal + cloud reduction)
+
+    # Calculate amplitude (seasonal × sky/humidity/wind factor)
     month = current_month if current_month is not None else current_time.month
-    base_amplitude = _get_diurnal_amplitude(month)
-    
-    # Cloud cover reduces amplitude
-    if cloud_cover is not None:
-        cloud_reduction = 1.0 - (cloud_cover / 200.0)  # 50% clouds = 75% amplitude
-    else:
-        cloud_reduction = 1.0
-    
-    amplitude = base_amplitude * cloud_reduction
-    
+    amplitude = _get_diurnal_amplitude(month) * get_diurnal_amplitude_factor(
+        forecast_code=forecast_code,
+        cloud_cover=cloud_cover,
+        humidity=humidity,
+        wind_speed=wind_speed,
+    )
+
     # Phase calculation based on sun position
     # Use hours from temp minimum as reference
     current_hours_from_min = (current_hour - temp_min_hour) % 24
     future_hour_of_day = (current_hour + hour) % 24
     future_hours_from_min = (future_hour_of_day - temp_min_hour) % 24
-    
+
     # Real diurnal cycle is asymmetric:
     # - Warming: 8-9h (from min to max)
     # - Cooling: 15-16h (from max back to min)
     # Use piecewise function for realistic behavior
-    
+
     def calculate_diurnal_position(hours_from_min: float) -> float:
         """Calculate diurnal temperature position (0=min, 1=max).
-        
+
         Args:
             hours_from_min: Hours since temperature minimum
-            
+
         Returns:
             Position in diurnal cycle (0.0 to 1.0)
         """
         hours_to_max = temp_max_hour - temp_min_hour
         if hours_to_max < 0:
             hours_to_max += 24
-        
+
         if hours_from_min < hours_to_max:
             # Warming phase: faster, steeper (sine-based)
             phase = (hours_from_min / hours_to_max) * (math.pi / 2)
@@ -864,16 +889,16 @@ def calculate_weather_aware_temperature(
             hours_to_next_min = 24 - hours_to_max
             phase = (hours_from_max / hours_to_next_min) * (math.pi / 2)
             return math.cos(phase)  # 1 → 0
-    
+
     current_diurnal_pos = calculate_diurnal_position(current_hours_from_min)
     future_diurnal_pos = calculate_diurnal_position(future_hours_from_min)
-    
+
     # Convert position to temperature deviation
     current_diurnal = amplitude * (current_diurnal_pos - 0.5)  # Range: -amplitude/2 to +amplitude/2
     future_diurnal = amplitude * (future_diurnal_pos - 0.5)
-    
+
     diurnal_change = future_diurnal - current_diurnal
-    
+
     # ═══════════════════════════════════════
     # 3. WEATHER CONDITION ADJUSTMENTS
     # ═══════════════════════════════════════
@@ -883,18 +908,11 @@ def calculate_weather_aware_temperature(
         solar_radiation=solar_radiation,
         cloud_cover=cloud_cover
     )
-    
-    # ═══════════════════════════════════════
-    # 4. ELEVATION CORRECTION (Lapse Rate)
-    # ═══════════════════════════════════════
-    # Standard atmospheric lapse rate: -0.65°C per 100m
-    # Important for mountain locations (negligible for <200m)
-    elevation_correction = 0.0
-    if elevation is not None and elevation > 0:
-        # Compared to sea level (0m)
-        elevation_correction = -0.0065 * elevation
-        _LOGGER.debug(f"Elevation correction: {elevation_correction:+.2f}°C for {elevation}m")
-    
+
+    # NOTE: No lapse-rate (elevation) correction here. current_temp is
+    # measured at the station, so it already reflects the station elevation;
+    # subtracting 0.65 °C/100 m from it would bias every forecast cold.
+
     # ═══════════════════════════════════════
     # 5. HUMIDITY/DEWPOINT EFFECT
     # ═══════════════════════════════════════
@@ -909,70 +927,39 @@ def calculate_weather_aware_temperature(
             humidity_effect = (humidity - 70) * 0.02  # Up to +0.6°C at 100%
         elif humidity < 40:
             humidity_effect = (humidity - 40) * 0.015  # Up to -0.6°C at 0%
-    
-    # ═══════════════════════════════════════
-    # 6. WIND CHILL / HEAT INDEX
-    # ═══════════════════════════════════════
-    wind_effect = 0.0
-    if wind_speed is not None and wind_speed >= 0:
-        base_temp = current_temp + trend_change + diurnal_change + weather_adjustment
-        
-        # Wind chill (JAG/TI formula) for cold conditions (T < 10°C, wind > 1.39 m/s)
-        if base_temp < 10.0 and wind_speed > 1.39:  # 1.39 m/s = 5 km/h
-            # Convert m/s to km/h for formula
-            wind_kmh = wind_speed * 3.6
-            wind_chill = 13.12 + 0.6215 * base_temp - 11.37 * (wind_kmh ** 0.16) + \
-                        0.3965 * base_temp * (wind_kmh ** 0.16)
-            wind_effect = wind_chill - base_temp
-            _LOGGER.debug(
-                f"Wind chill: {wind_chill:.1f}°C (base: {base_temp:.1f}°C, "
-                f"wind: {wind_speed:.1f}m/s, effect: {wind_effect:+.1f}°C)"
-            )
-        
-        # Heat index for hot+humid conditions (T > 27°C, humidity > 40%)
-        elif base_temp > 27.0 and humidity is not None and humidity > 40:
-            # Simplified heat index (Rothfusz regression)
-            T = base_temp
-            RH = humidity
-            HI = -8.78469475556 + 1.61139411 * T + 2.33854883889 * RH - \
-                 0.14611605 * T * RH - 0.012308094 * T * T - \
-                 0.0164248277778 * RH * RH + 0.002211732 * T * T * RH + \
-                 0.00072546 * T * RH * RH - 0.000003582 * T * T * RH * RH
-            wind_effect = HI - base_temp
-            _LOGGER.debug(
-                f"Heat index: {HI:.1f}°C (base: {base_temp:.1f}°C, "
-                f"humidity: {humidity:.0f}%, effect: {wind_effect:+.1f}°C)"
-            )
-    
+
+    # NOTE: Wind chill and heat index are NOT applied. They describe how the
+    # air FEELS (apparent temperature), not the air temperature itself. The
+    # forecast's apparent temperature is computed separately from this value.
+
     # ═══════════════════════════════════════
     # 7. COMBINE ALL COMPONENTS
     # ═══════════════════════════════════════
-    predicted = (current_temp + trend_change + diurnal_change + weather_adjustment + 
-                elevation_correction + humidity_effect + wind_effect)
-    
+    predicted = current_temp + trend_change + diurnal_change + weather_adjustment + humidity_effect
+
     # Apply absolute limits
     predicted = max(-40.0, min(50.0, predicted))
-    
+
     _LOGGER.debug(
         f"🌡️ Temperature h{hour}: {predicted:.1f}°C "
         f"(base={current_temp:.1f}, fcst_trend={trend_change:+.1f} [bias={forecast_bias:+.3f}°C/h], "
         f"diurnal={diurnal_change:+.1f}, weather={weather_adjustment:+.1f}, "
-        f"elev={elevation_correction:+.1f}, humid={humidity_effect:+.1f}, wind={wind_effect:+.1f})"
+        f"amp={amplitude:.1f}, humid={humidity_effect:+.1f})"
     )
-    
+
     return round(predicted, 1)
 
 
 def _get_diurnal_amplitude(current_month: int | None = None) -> float:
     """Get typical diurnal temperature amplitude by season.
-    
+
     Returns:
         Amplitude in °C (half of daily range)
     """
     if current_month is None:
         from datetime import datetime, timezone
         current_month = datetime.now(timezone.utc).month
-    
+
     # Northern hemisphere seasonal amplitudes
     # Summer: larger swings, Winter: smaller swings
     if 5 <= current_month <= 8:  # May-Aug
@@ -985,6 +972,61 @@ def _get_diurnal_amplitude(current_month: int | None = None) -> float:
         return 3.0
 
 
+def get_diurnal_amplitude_factor(
+    forecast_code: int | None = None,
+    cloud_cover: float | None = None,
+    humidity: float | None = None,
+    wind_speed: float | None = None,
+) -> float:
+    """Scale the seasonal diurnal amplitude by sky cover, humidity and wind.
+
+    The day/night temperature range depends mostly on long-wave radiation
+    loss at night and solar gain by day:
+    - Clear sky, dry air, calm wind -> large range (strong radiative cooling)
+    - Overcast, humid, windy -> small range (clouds trap heat, wind mixes air)
+
+    The seasonal table in _get_diurnal_amplitude() describes an average
+    (partly cloudy) day, so this factor is about 1.0 for average conditions,
+    up to ~2 for clear calm conditions and ~0.5 for overcast windy ones.
+
+    Args:
+        forecast_code: Unified forecast code 0-25 (used when cloud_cover is unknown)
+        cloud_cover: Measured/estimated cloud cover in % (preferred)
+        humidity: Relative humidity in %
+        wind_speed: Wind speed in m/s
+
+    Returns:
+        Multiplicative factor for the diurnal amplitude (0.4 - 2.2)
+    """
+    sky = 1.0
+    if cloud_cover is not None:
+        try:
+            cc = max(0.0, min(100.0, float(cloud_cover)))
+            sky = 1.8 - 1.2 * (cc / 100.0)  # 0% -> 1.8, 50% -> 1.2, 100% -> 0.6
+        except (TypeError, ValueError):
+            sky = 1.0
+    elif isinstance(forecast_code, (int, float)):
+        if forecast_code <= 2:      # settled fine / fine
+            sky = 1.8
+        elif forecast_code <= 10:   # fair, becoming less settled
+            sky = 1.3
+        elif forecast_code <= 15:   # changeable, unsettled
+            sky = 0.9
+        else:                       # showers, rain, storm
+            sky = 0.6
+
+    factor = sky
+    if isinstance(humidity, (int, float)) and humidity >= 92:
+        factor *= 0.8  # near saturation: fog/low cloud limits the range
+    if isinstance(wind_speed, (int, float)):
+        if wind_speed < 2.0:
+            factor *= 1.1   # calm: surface inversion forms at night
+        elif wind_speed > 6.0:
+            factor *= 0.8   # windy: boundary layer stays mixed
+
+    return max(0.4, min(2.2, factor))
+
+
 def _get_weather_temperature_adjustment(
     forecast_code: int,
     future_hour: int,
@@ -992,21 +1034,21 @@ def _get_weather_temperature_adjustment(
     cloud_cover: float | None
 ) -> float:
     """Calculate temperature adjustment based on weather condition.
-    
+
     Args:
         forecast_code: Unified forecast code (0-25)
         future_hour: Hour of day (0-23)
         solar_radiation: Solar radiation W/m² (optional)
         cloud_cover: Cloud cover % (optional)
-        
+
     Returns:
         Temperature adjustment in °C
     """
     adjustment = 0.0
-    
+
     # Check if it's daytime (06:00-18:00)
     is_daytime = 6 <= future_hour <= 18
-    
+
     # ═══════════════════════════════════════
     # RAINY CONDITIONS: Evaporative cooling
     # ═══════════════════════════════════════
@@ -1014,13 +1056,13 @@ def _get_weather_temperature_adjustment(
         adjustment = -3.0  # Heavy rain: strong cooling
     elif forecast_code >= 18:  # Rain soon, rain (codes 18-21)
         adjustment = -1.5  # Moderate rain: moderate cooling
-    
+
     # ═══════════════════════════════════════
     # SHOWERY/UNSETTLED: Light rain cooling
     # ═══════════════════════════════════════
     elif forecast_code >= 16:  # Showery, turning unsettled (codes 16-17)
         adjustment = -1.0  # Showers: light to moderate cooling
-    
+
     # ═══════════════════════════════════════
     # SUNNY CONDITIONS: Solar warming (daytime only)
     # ═══════════════════════════════════════
@@ -1030,12 +1072,12 @@ def _get_weather_temperature_adjustment(
             solar_rad_value = float(solar_radiation) if solar_radiation is not None else None
         except (TypeError, ValueError):
             solar_rad_value = None
-        
+
         if solar_rad_value is not None and solar_rad_value > 0:
             # Use actual solar radiation
             # +2°C per 400 W/m² at solar noon
             max_warming = (solar_rad_value / 400.0) * 2.0
-            
+
             # Sun angle factor (stronger at midday)
             sun_factor = _get_sun_angle_factor(future_hour)
             adjustment = max_warming * sun_factor
@@ -1048,7 +1090,7 @@ def _get_weather_temperature_adjustment(
                 adjustment = 1.0
             else:
                 adjustment = 0.5
-    
+
     # ═══════════════════════════════════════
     # PARTLY CLOUDY: Reduced solar warming
     # ═══════════════════════════════════════
@@ -1059,7 +1101,7 @@ def _get_weather_temperature_adjustment(
             adjustment = clear_sky_warming * (1.0 - cloud_cover / 100.0)
         else:
             adjustment = 0.7  # Moderate warming
-    
+
     # ═══════════════════════════════════════
     # CLOUDY/UNSETTLED: Cooling effect (DYNAMIC)
     # ═══════════════════════════════════════
@@ -1072,16 +1114,16 @@ def _get_weather_temperature_adjustment(
         else:
             # Fallback: typical value for unsettled conditions
             adjustment = -0.8  # Assume ~53% cloud cover
-    
+
     return adjustment
 
 
 def _get_sun_angle_factor(hour: int) -> float:
     """Get sun angle factor for solar warming calculation.
-    
+
     Args:
         hour: Hour of day (0-23)
-        
+
     Returns:
         Factor 0.0-1.0 (0=night, 1=solar noon)
     """

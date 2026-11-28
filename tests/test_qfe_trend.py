@@ -8,6 +8,7 @@ import math
 import pytest
 from unittest.mock import Mock, MagicMock
 from datetime import datetime, timedelta
+from homeassistant.util import dt as dt_util
 
 from custom_components.local_weather_forecast.sensor import (
     LocalForecastPressureChangeSensor,
@@ -198,7 +199,7 @@ class TestQFETrendScenarios:
         sensor = LocalForecastPressureChangeSensor(mock_hass, entry)
         sensor.async_write_ha_state = Mock()
 
-        now = datetime.now()
+        now = dt_util.utcnow()
         base_time = now - timedelta(minutes=180)
         for i in range(18):
             ts = base_time + timedelta(minutes=i * 10)
@@ -221,7 +222,7 @@ class TestQFETrendScenarios:
         sensor = LocalForecastPressureChangeSensor(mock_hass, entry)
         sensor.async_write_ha_state = Mock()
 
-        now = datetime.now()
+        now = dt_util.utcnow()
         base_time = now - timedelta(minutes=180)
         for i in range(18):
             ts = base_time + timedelta(minutes=i * 10)
@@ -275,7 +276,7 @@ class TestUpgradeGuard:
         sensor = LocalForecastPressureChangeSensor(mock_hass, entry)
 
         # Simulate restored QNH history from v3.1.23
-        now = datetime.now()
+        now = dt_util.utcnow()
         sensor._history = [
             (now - timedelta(minutes=30), 1021.0),
             (now - timedelta(minutes=20), 1021.2),
@@ -304,7 +305,7 @@ class TestUpgradeGuard:
         entry = _make_config_entry(pressure_type="absolute")
         sensor = LocalForecastPressureChangeSensor(mock_hass, entry)
 
-        now = datetime.now()
+        now = dt_util.utcnow()
         sensor._history = [
             (now - timedelta(minutes=30), 897.0),
             (now - timedelta(minutes=20), 897.2),
@@ -330,7 +331,7 @@ class TestUpgradeGuard:
         entry = _make_config_entry(pressure_type="relative")
         sensor = LocalForecastPressureChangeSensor(mock_hass, entry)
 
-        now = datetime.now()
+        now = dt_util.utcnow()
         sensor._history = [(now - timedelta(minutes=10), 1021.0)]
 
         assert sensor._use_qfe is False
@@ -342,7 +343,7 @@ class TestUpgradeGuard:
         sensor = LocalForecastPressureChangeSensor(mock_hass, entry)
         sensor.async_write_ha_state = Mock()
 
-        now = datetime.now()
+        now = dt_util.utcnow()
         sensor._history = [(now - timedelta(minutes=10), 1021.0)]
 
         event = _make_event(897.0, unit="hPa")

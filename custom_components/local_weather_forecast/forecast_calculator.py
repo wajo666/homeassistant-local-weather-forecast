@@ -16,6 +16,7 @@ import math
 from typing import TypedDict
 
 from homeassistant.core import HomeAssistant
+from homeassistant.util import dt as dt_util
 
 from .const import (
     FORECAST_MODEL_ZAMBRETTI,
@@ -1436,21 +1437,12 @@ class HourlyForecastGenerator:
         # LEGACY PATH: Classic Zambretti/Negretti without orchestration
         # ═══════════════════════════════════════════════════════════════
         forecasts = []
-        now = datetime.now(timezone.utc)
+        # Align forecast points to full hours; hour 0 is the current hour.
+        now = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
         rain_calc = RainProbabilityCalculator()
 
         for hour_offset in range(0, hours_count + 1, interval_hours):
             future_time = now + timedelta(hours=hour_offset)
-
-            # Predict atmospheric conditions
-            future_pressure = self.pressure_model.predict(hour_offset)
-            pressure_trend = self.pressure_model.get_trend(hour_offset)
-            
-            # ═══════════════════════════════════════════════════════════════
-            # v3.1.12: Use weather-aware temperature model for ALL models
-            # ═══════════════════════════════════════════════════════════════
-            # Calculate pressure change for forecast code determination
-            pressure_change = future_pressure - self.pressure_model.current_pressure
 
             # Predict atmospheric conditions
             future_pressure = self.pressure_model.predict(hour_offset)
@@ -1631,6 +1623,7 @@ class HourlyForecastGenerator:
                 humidity=getattr(self.temperature_model, 'humidity', None),
                 cloud_cover=getattr(self.temperature_model, 'cloud_cover', None),
                 solar_radiation=self.zambretti.solar_radiation if hasattr(self.zambretti, 'solar_radiation') else None,
+                wind_speed=self.wind_speed,
             )
             
             _LOGGER.debug(
@@ -1740,7 +1733,8 @@ class HourlyForecastGenerator:
             if humidity is not None:
                 from .calculations import calculate_apparent_temperature
                 # Estimate future wind speed (currently use current, could be improved)
-                future_wind_speed = self.wind_speed  # TODO: Add wind speed prediction
+                # self.wind_speed is m/s; calculate_apparent_temperature expects km/h
+                future_wind_speed = self.wind_speed * 3.6 if self.wind_speed else None
                 apparent_temp = calculate_apparent_temperature(
                     future_temp,
                     humidity,
@@ -1912,8 +1906,11 @@ class HourlyForecastGenerator:
             _LOGGER.debug(f"Could not get Negretti forecast: {e}")
         
         # Prepare weather data dict
+        # Forecast points are aligned to full hours (like other HA weather
+        # integrations); hour 0 is the current hour.
         weather_data = {
-            "start_time": datetime.now(timezone.utc),
+            "start_time": datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0),
+            "wind_speed": self.wind_speed,
             "temperature": self.temperature_model.current_temp,
             "pressure": self.pressure_model.current_pressure,
             "pressure_change": self.pressure_model.change_rate_3h,  # Use change_rate_3h
@@ -2047,13 +2044,14 @@ class HourlyForecastGenerator:
             if humidity is not None:
                 from .calculations import calculate_apparent_temperature
                 # Estimate future wind speed (currently use current, could be improved)
-                future_wind_speed = self.wind_speed  # TODO: Add wind speed prediction
+                # self.wind_speed is m/s; calculate_apparent_temperature expects km/h
+                future_wind_speed = self.wind_speed * 3.6 if self.wind_speed else None
                 apparent_temp = calculate_apparent_temperature(
                     temperature,
                     humidity,
                     future_wind_speed
                 )
-            
+
             forecast: Forecast = {
                 "datetime": future_time.isoformat(),
                 "condition": condition,
@@ -2083,6 +2081,15 @@ class HourlyForecastGenerator:
         return forecasts
 
 
+def _local_dt(value: str) -> datetime:
+    """Parse an ISO timestamp and convert it to Home Assistant local time.
+
+    Daily aggregation must group hours by the user's local calendar day and
+    use local clock hours for "daytime", not UTC.
+    """
+    return dt_util.as_local(datetime.fromisoformat(value))
+
+
 class DailyForecastGenerator:
     """Generate daily forecasts by aggregating hourly data."""
 
@@ -2096,7 +2103,9 @@ class DailyForecastGenerator:
 
     def _estimate_daily_extremes(
         self, current_temp: float, current_hour: float, longitude: float,
-        month: int, cloud_cover: float | None = None
+        month: int, cloud_cover: float | None = None,
+        humidity: float | None = None, wind_speed: float | None = None,
+        forecast_code: int | None = None,
     ) -> tuple[float, float]:
         """Estimate today's daily min and max using the diurnal cycle model.
 
@@ -2132,14 +2141,15 @@ class DailyForecastGenerator:
         if temp_min_hour < 0:
             temp_min_hour += 24
 
-        # Get seasonal amplitude
-        from .combined_model import _get_diurnal_amplitude
-        amplitude = _get_diurnal_amplitude(month)
-
-        # Cloud cover reduces amplitude
-        if cloud_cover is not None:
-            cloud_reduction = 1.0 - (cloud_cover / 200.0)
-            amplitude *= cloud_reduction
+        # Seasonal amplitude scaled by sky cover, humidity and wind
+        # (same model as the hourly temperature forecast)
+        from .combined_model import _get_diurnal_amplitude, get_diurnal_amplitude_factor
+        amplitude = _get_diurnal_amplitude(month) * get_diurnal_amplitude_factor(
+            forecast_code=forecast_code,
+            cloud_cover=cloud_cover,
+            humidity=humidity,
+            wind_speed=wind_speed,
+        )
 
         # Calculate hours-to-max from temp_min_hour
         hours_to_max = temp_max_hour - temp_min_hour
@@ -2208,16 +2218,21 @@ class DailyForecastGenerator:
         # Group by day and aggregate
         daily_forecasts = []
         now = datetime.now(timezone.utc)
+        local_now = dt_util.as_local(now)
 
         for day_offset in range(days):
-            day_start = now + timedelta(days=day_offset)
-            # Set to 12:00 (noon) for daily forecast time
-            day_time = day_start.replace(hour=12, minute=0, second=0, microsecond=0)
+            # Days are local calendar days (not UTC days)
+            day_date = (local_now + timedelta(days=day_offset)).date()
+            # Daily forecast time = local noon of that day
+            day_time = datetime(
+                day_date.year, day_date.month, day_date.day, 12, 0, 0,
+                tzinfo=local_now.tzinfo,
+            )
 
             # Get hourly forecasts for this day
             day_hours = [
                 f for f in hourly_forecasts
-                if f.get("datetime") and datetime.fromisoformat(f.get("datetime", "")).date() == day_start.date()
+                if f.get("datetime") and _local_dt(f["datetime"]).date() == day_date
             ]
 
             if not day_hours:
@@ -2241,6 +2256,8 @@ class DailyForecastGenerator:
                     longitude=longitude,
                     month=now.month,
                     cloud_cover=cloud_cover,
+                    humidity=getattr(self.hourly_generator.temperature_model, 'humidity', None),
+                    wind_speed=self.hourly_generator.wind_speed,
                 )
 
                 if estimated_min < daily_temp_min:
@@ -2266,7 +2283,7 @@ class DailyForecastGenerator:
             # ═══════════════════════════════════════════════════════════════
             daytime_hours = [
                 f for f in day_hours
-                if f.get("datetime") and 7 <= datetime.fromisoformat(f.get("datetime", "")).hour <= 19
+                if f.get("datetime") and 7 <= _local_dt(f["datetime"]).hour <= 19
             ]
             if daytime_hours:
                 # Priority system: precipitation > cloudiness > clear
@@ -2308,11 +2325,11 @@ class DailyForecastGenerator:
                     # Compare morning (7-12) vs afternoon (12-19)
                     morning_hours = [
                         f for f in daytime_hours
-                        if 7 <= datetime.fromisoformat(f.get("datetime", "")).hour < 12
+                        if 7 <= _local_dt(f["datetime"]).hour < 12
                     ]
                     afternoon_hours = [
                         f for f in daytime_hours
-                        if 12 <= datetime.fromisoformat(f.get("datetime", "")).hour <= 19
+                        if 12 <= _local_dt(f["datetime"]).hour <= 19
                     ]
                     
                     trend_adjusted = False
@@ -2346,7 +2363,7 @@ class DailyForecastGenerator:
                         # Afternoon (12-16) gets 2× weight
                         weighted_conditions = []
                         for f in daytime_hours:
-                            hour = datetime.fromisoformat(f.get("datetime", "")).hour
+                            hour = _local_dt(f["datetime"]).hour
                             condition = f.get("condition", "cloudy")
                             
                             # Afternoon hours (12-16) have 2× weight

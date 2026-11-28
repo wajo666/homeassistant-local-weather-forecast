@@ -59,21 +59,37 @@ class TestConvectiveRiskLow:
     """Test LOW convective risk detection."""
 
     def test_low_risk_moderate_conditions(self):
-        """T=20°C, RH=58%, P=1015, h=19 → LOW risk."""
+        """T=20°C, RH=58%, Td=11, P=1015, h=19, pressure falling → LOW risk."""
         assert get_convective_risk(
-            temperature=20.0, humidity=58.0, pressure=1015.0, hour=19, dewpoint=11.0
+            temperature=20.0, humidity=58.0, pressure=1015.0, hour=19, dewpoint=11.0,
+            pressure_change=-1.5,
+        ) == CONVECTIVE_RISK_LOW
+
+    def test_marginal_moisture_steady_pressure_is_none(self):
+        """T=20°C, Td=11 with steady pressure → NONE (ordinary humid afternoon)."""
+        assert get_convective_risk(
+            temperature=20.0, humidity=58.0, pressure=1015.0, hour=19, dewpoint=11.0,
+            pressure_change=0.2,
+        ) == CONVECTIVE_RISK_NONE
+
+    def test_low_risk_strong_moisture_without_pressure_data(self):
+        """T=23°C, Td=13, RH=56% → LOW even without pressure tendency."""
+        assert get_convective_risk(
+            temperature=23.0, humidity=56.0, pressure=1015.0, hour=16, dewpoint=13.0
         ) == CONVECTIVE_RISK_LOW
 
     def test_low_risk_early_afternoon(self):
-        """T=18°C, RH=60%, P=1015, h=11 → LOW risk (minimum temp threshold met)."""
+        """T=18°C, RH=60%, P=1015, h=11, falling pressure → LOW (minimum thresholds)."""
         assert get_convective_risk(
-            temperature=18.0, humidity=60.0, pressure=1015.0, hour=11, dewpoint=10.0
+            temperature=18.0, humidity=60.0, pressure=1015.0, hour=11, dewpoint=10.0,
+            pressure_change=-1.0,
         ) == CONVECTIVE_RISK_LOW
 
     def test_low_risk_not_enough_for_high(self):
-        """T=21°C, RH=57%, P=1013, h=13 → LOW risk (humidity below HIGH threshold)."""
+        """T=21°C, RH=57%, P=1013, h=13, falling → LOW (humidity below HIGH threshold)."""
         assert get_convective_risk(
-            temperature=21.0, humidity=57.0, pressure=1013.0, hour=13, dewpoint=11.5
+            temperature=21.0, humidity=57.0, pressure=1013.0, hour=13, dewpoint=11.5,
+            pressure_change=-2.0,
         ) == CONVECTIVE_RISK_LOW
 
 

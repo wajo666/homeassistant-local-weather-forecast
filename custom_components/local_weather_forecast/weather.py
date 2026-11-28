@@ -1,7 +1,7 @@
 """Weather entity for Local Weather Forecast integration."""
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 import logging
 from typing import Any
 
@@ -48,6 +48,7 @@ from homeassistant.const import (
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.entity import DeviceInfo
+from homeassistant.helpers.event import async_call_later, async_track_time_interval
 
 from .calculations import (
     calculate_apparent_temperature,
@@ -86,6 +87,7 @@ from .const import (
     DEFAULT_LATITUDE,
     DEFAULT_PRESSURE_TYPE,
     DOMAIN,
+    VERSION,
     FORECAST_MODEL_ENHANCED,
     FORECAST_MODEL_NEGRETTI,
     FORECAST_MODEL_ZAMBRETTI,
@@ -130,8 +132,13 @@ from .forecast_calculator import (
 )
 from .language import get_wind_type, get_visibility_estimate
 from .unit_conversion import UnitConverter
+from .entity_ids import resolve_entity_id
 
 _LOGGER = logging.getLogger(__name__)
+
+# Debounce for pushing forecasts after sensor changes, and periodic push
+FORECAST_PUSH_DEBOUNCE_S = 60
+FORECAST_PUSH_INTERVAL_S = 600
 
 
 async def async_setup_entry(
@@ -175,8 +182,9 @@ class LocalWeatherForecastWeather(WeatherEntity):
             name="Local Weather Forecast",
             manufacturer="Local Weather Forecast",
             model="Zambretti/Negretti-Zambra",
-            sw_version="3.1.27",
+            sw_version=VERSION,
         )
+        self._forecast_push_unsub = None  # Pending debounced forecast push
         self._hail_conditions_present = False  # Track if atmospheric conditions favor hail (v3.1.10)
         self._theoretical_max_solar = None  # Cache calculated theoretical max (for solar_radiation_enhanced.yaml)
 
@@ -232,8 +240,8 @@ class LocalWeatherForecastWeather(WeatherEntity):
         # 2. Normal sensor updates during operation
         sensors_to_track = list(configured_sensors.values())
         sensors_to_track += [
-            "sensor.local_forecast_pressurechange",
-            "sensor.local_forecast_temperaturechange",
+            resolve_entity_id(self.hass, "sensor.local_forecast_pressurechange"),
+            resolve_entity_id(self.hass, "sensor.local_forecast_temperaturechange"),
         ]
 
         if sensors_to_track:
@@ -259,10 +267,49 @@ class LocalWeatherForecastWeather(WeatherEntity):
 
                     # Trigger weather entity state update
                     self.async_write_ha_state()
+                    # ...and push fresh forecasts to subscribed cards
+                    self._schedule_forecast_push()
 
             self.async_on_remove(
                 async_track_state_change_event(self.hass, sensors_to_track, sensor_state_changed)
             )
+
+        # Forecasts also change with time (diurnal cycle, day/night icons),
+        # so push them periodically even when no sensor changed.
+        async def _periodic_push(_now) -> None:
+            await self.async_update_listeners(None)
+
+        self.async_on_remove(
+            async_track_time_interval(
+                self.hass, _periodic_push, timedelta(seconds=FORECAST_PUSH_INTERVAL_S)
+            )
+        )
+
+    def _schedule_forecast_push(self) -> None:
+        """Push updated forecasts to subscribers, at most once per debounce window.
+
+        Weather cards subscribe to forecasts over the websocket. Home Assistant
+        sends them the forecast once on subscribe and afterwards only when the
+        entity calls async_update_listeners(); without this the cards kept
+        showing the forecast from the moment the page was opened.
+        """
+        if self._forecast_push_unsub is not None or self.hass is None:
+            return
+
+        async def _push(_now) -> None:
+            self._forecast_push_unsub = None
+            await self.async_update_listeners(None)
+
+        self._forecast_push_unsub = async_call_later(
+            self.hass, FORECAST_PUSH_DEBOUNCE_S, _push
+        )
+
+    async def async_will_remove_from_hass(self) -> None:
+        """Cancel a pending forecast push."""
+        if self._forecast_push_unsub is not None:
+            self._forecast_push_unsub()
+            self._forecast_push_unsub = None
+        await super().async_will_remove_from_hass()
 
 
     def _get_config(self, key: str) -> Any:
@@ -300,7 +347,7 @@ class LocalWeatherForecastWeather(WeatherEntity):
             return None
 
         # Prefer sensor entity (benefits from temp smoothing and input validation)
-        sensor_state = self.hass.states.get("sensor.local_forecast_pressure")
+        sensor_state = self.hass.states.get(resolve_entity_id(self.hass, "sensor.local_forecast_pressure"))
         if sensor_state and sensor_state.state not in ("unknown", "unavailable"):
             try:
                 return float(sensor_state.state)
@@ -667,14 +714,14 @@ class LocalWeatherForecastWeather(WeatherEntity):
         cache = {}
         
         # Read each sensor ONCE and cache for entire condition() execution
-        cache['pressure_change'] = self.hass.states.get("sensor.local_forecast_pressurechange")
-        cache['enhanced'] = self.hass.states.get("sensor.local_forecast_enhanced")
+        cache['pressure_change'] = self.hass.states.get(resolve_entity_id(self.hass, "sensor.local_forecast_pressurechange"))
+        cache['enhanced'] = self.hass.states.get(resolve_entity_id(self.hass, "sensor.local_forecast_enhanced"))
         rain_rate_sensor = self._get_config(CONF_RAIN_RATE_SENSOR)
         cache['rain_rate'] = self.hass.states.get(rain_rate_sensor) if rain_rate_sensor else None
         solar_sensor = self._get_config(CONF_SOLAR_RADIATION_SENSOR)
         cache['solar'] = self.hass.states.get(solar_sensor) if solar_sensor else None
         cache['sun'] = self.hass.states.get("sun.sun")
-        cache['rain_prob'] = self.hass.states.get("sensor.local_forecast_rain_probability")
+        cache['rain_prob'] = self.hass.states.get(resolve_entity_id(self.hass, "sensor.local_forecast_rain_probability"))
         
         # Cache native values (from properties that don't call hass.states.get)
         cache['temp'] = self.native_temperature
@@ -971,11 +1018,19 @@ class LocalWeatherForecastWeather(WeatherEntity):
                                 # Complements barometric models — detects heat/moisture-driven storms
                                 # that occur at normal pressure (1005-1022 hPa) with stable/rising trend
                                 if temp is not None and humidity is not None and pressure is not None:
-                                    from datetime import datetime as _convective_dt
+                                    from homeassistant.util import dt as _dt_util
+                                    _pc = None
+                                    _pc_state = _cache.get('pressure_change')
+                                    if _pc_state is not None and _pc_state.state not in ("unknown", "unavailable"):
+                                        try:
+                                            _pc = float(_pc_state.state)
+                                        except (ValueError, TypeError):
+                                            _pc = None
                                     _conv_risk = get_convective_risk(
                                         temp, humidity, pressure,
-                                        _convective_dt.now().hour,
-                                        dewpoint
+                                        _dt_util.now().hour,
+                                        dewpoint,
+                                        pressure_change=_pc,
                                     )
                                     if _conv_risk == CONVECTIVE_RISK_HIGH:
                                         _LOGGER.debug(
@@ -1774,7 +1829,7 @@ class LocalWeatherForecastWeather(WeatherEntity):
         attrs = {}
 
         # Add forecast short term from main sensor
-        main_sensor = self.hass.states.get("sensor.local_forecast")
+        main_sensor = self.hass.states.get(resolve_entity_id(self.hass, "sensor.local_forecast"))
         if main_sensor and main_sensor.state not in ("unknown", "unavailable"):
             main_attrs = main_sensor.attributes
             attrs["forecast_short_term"] = main_attrs.get("forecast_short_term", "Unknown")
@@ -1849,7 +1904,7 @@ class LocalWeatherForecastWeather(WeatherEntity):
 
             # Get rain probability for snow risk calculation
             rain_prob = 0
-            rain_prob_sensor = self.hass.states.get("sensor.local_forecast_rain_probability")
+            rain_prob_sensor = self.hass.states.get(resolve_entity_id(self.hass, "sensor.local_forecast_rain_probability"))
             if rain_prob_sensor and rain_prob_sensor.state not in ("unknown", "unavailable", None):
                 try:
                     rain_prob = float(rain_prob_sensor.state)
@@ -1918,7 +1973,7 @@ class LocalWeatherForecastWeather(WeatherEntity):
                     pass
 
         # Add enhanced forecast details from Enhanced sensor
-        enhanced_sensor = self.hass.states.get("sensor.local_forecast_enhanced")
+        enhanced_sensor = self.hass.states.get(resolve_entity_id(self.hass, "sensor.local_forecast_enhanced"))
         if enhanced_sensor and enhanced_sensor.state not in ("unknown", "unavailable"):
             enhanced_attrs = enhanced_sensor.attributes or {}
 
@@ -1931,7 +1986,7 @@ class LocalWeatherForecastWeather(WeatherEntity):
                 attrs["forecast_adjustment_details"] = enhanced_attrs["adjustment_details"]
 
         # Add rain probability if available
-        rain_prob_sensor = self.hass.states.get("sensor.local_forecast_rain_probability")
+        rain_prob_sensor = self.hass.states.get(resolve_entity_id(self.hass, "sensor.local_forecast_rain_probability"))
         if rain_prob_sensor and rain_prob_sensor.state not in ("unknown", "unavailable"):
             try:
                 attrs["rain_probability"] = int(float(rain_prob_sensor.state))
@@ -2016,8 +2071,8 @@ class LocalWeatherForecastWeather(WeatherEntity):
                 return None
 
             # Get pressure and temperature changes
-            pressure_change_sensor = self.hass.states.get("sensor.local_forecast_pressurechange")
-            temp_change_sensor = self.hass.states.get("sensor.local_forecast_temperaturechange")
+            pressure_change_sensor = self.hass.states.get(resolve_entity_id(self.hass, "sensor.local_forecast_pressurechange"))
+            temp_change_sensor = self.hass.states.get(resolve_entity_id(self.hass, "sensor.local_forecast_temperaturechange"))
 
             pressure_change_3h = 0.0
             if pressure_change_sensor and pressure_change_sensor.state not in ("unknown", "unavailable"):
@@ -2210,8 +2265,8 @@ class LocalWeatherForecastWeather(WeatherEntity):
                 return None
 
             # Get pressure and temperature changes
-            pressure_change_sensor = self.hass.states.get("sensor.local_forecast_pressurechange")
-            temp_change_sensor = self.hass.states.get("sensor.local_forecast_temperaturechange")
+            pressure_change_sensor = self.hass.states.get(resolve_entity_id(self.hass, "sensor.local_forecast_pressurechange"))
+            temp_change_sensor = self.hass.states.get(resolve_entity_id(self.hass, "sensor.local_forecast_temperaturechange"))
 
             pressure_change_3h = 0.0
             if pressure_change_sensor and pressure_change_sensor.state not in ("unknown", "unavailable"):
