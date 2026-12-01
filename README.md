@@ -44,7 +44,7 @@ Get accurate 3-day weather forecasts using only your local sensors. No cloud ser
 - ⚠️ **Humidity Sensor** - For fog detection and moisture confirmation
 
 ### Optional (Enhanced Features)
-- ☀️ **Solar Radiation Sensor** (W/m² or lux) - Real-time cloud detection
+- ☀️ **Solar Radiation Sensor** (W/m² or lux) - Real-time cloud detection (if the sensor publishes a measured `cloud_coverage` attribute, e.g. RB-SRAIN01 Converter 0.1.2+, that value is used)
 - 🌧️ **Rain Sensor** - Definitive precipitation detection
 - 💨 **Wind Speed + Direction** - Better forecast adjustments
 - 💨 **Wind Gust** - Atmospheric stability detection

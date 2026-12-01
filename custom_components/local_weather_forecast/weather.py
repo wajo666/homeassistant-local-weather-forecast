@@ -168,6 +168,24 @@ async def async_setup_entry(
     async_add_entities([LocalWeatherForecastWeather(entry)], False)
 
 
+def _sensor_cloud_coverage(state) -> float | None:
+    """Cloud cover (0-100 %) published by the solar sensor itself, if any.
+
+    Radiation alone cannot tell a bright uniform overcast (no sun, but plenty
+    of diffuse light) from a partly cloudy sky. Solar sensors that measure
+    cloud cover directly - e.g. RB-SRAIN01 Converter 0.1.2+ with two tilted
+    sensors - expose it as the ``cloud_coverage`` attribute; it then takes
+    precedence over the radiation/theoretical-maximum ratio.
+    """
+    try:
+        value = float(state.attributes.get("cloud_coverage"))
+    except (TypeError, ValueError):
+        return None
+    if value != value or not 0 <= value <= 100:  # NaN or out of range
+        return None
+    return value
+
+
 class LocalWeatherForecastWeather(WeatherEntity):
     """Representation of Local Weather Forecast weather entity."""
 
@@ -622,6 +640,9 @@ class LocalWeatherForecastWeather(WeatherEntity):
             self._theoretical_max_solar = theoretical_max
             
             if theoretical_max >= 10 and solar_radiation >= 0:
+                measured = _sensor_cloud_coverage(solar_state)
+                if measured is not None:
+                    return int(round(measured))
                 transparency = solar_radiation / theoretical_max
                 return int(max(0, min(100, (1 - transparency) * 100)))
 
@@ -1264,8 +1285,13 @@ class LocalWeatherForecastWeather(WeatherEntity):
                     
                     # Only use solar if sun is high enough (theoretical_max >= 10 W/m²)
                     if theoretical_max >= 10 and solar_radiation >= 0:
-                        # Calculate transparency: actual / theoretical
-                        transparency = solar_radiation / theoretical_max
+                        # Calculate transparency: actual / theoretical, or from
+                        # the cloud cover the solar sensor measures itself
+                        measured = _sensor_cloud_coverage(solar_state)
+                        if measured is not None:
+                            transparency = 1 - measured / 100
+                        else:
+                            transparency = solar_radiation / theoretical_max
                         
                         # WMO oktas mapping: 0-2=sunny, 3-4=partly_cloudy, 5-7=cloudy, 8=overcast
                         if transparency >= 0.75:  # >75% = 0-2 oktas (clear)
