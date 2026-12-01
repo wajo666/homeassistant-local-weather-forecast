@@ -1292,8 +1292,9 @@ def calculate_max_solar_radiation_for_location(
     # Seasonal factor: Varies throughout the year
     # Month 6 (June after hemisphere correction) = summer = maximum
     # Month 12 (December after hemisphere correction) = winter = minimum
-    # Uses cosine function for smooth transition
-    seasonal_factor = 0.5 + 0.5 * math.cos((month - 6) * math.pi / 6)
+    # Uses cosine function for smooth transition; winter keeps ~25 % of the
+    # summer peak (50°N: ~280 W/m² in December) instead of dropping to zero
+    seasonal_factor = 0.25 + 0.75 * (0.5 + 0.5 * math.cos((month - 6) * math.pi / 6))
 
     # Summer boost for mid-latitudes (longer days compensate for angle)
     if 40 <= abs_latitude <= 60 and seasonal_factor > 0.85:

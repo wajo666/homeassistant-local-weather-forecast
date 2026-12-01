@@ -643,7 +643,7 @@ class TestEstimateSolarRadiationFromTimeAndClouds:
     def test_morning(self):
         """Test solar radiation in morning."""
         result = estimate_solar_radiation_from_time_and_clouds(
-            latitude=50.0, hour=9
+            latitude=50.0, hour=9, month=3
         )
         assert 0.0 < result < 1000.0
 
@@ -659,19 +659,30 @@ class TestEstimateSolarRadiationFromTimeAndClouds:
         # Cloud coverage sensor has been removed from the integration
         # This test now just validates the function works without cloud data
         result = estimate_solar_radiation_from_time_and_clouds(
-            latitude=50.0, hour=12
+            latitude=50.0, hour=12, month=3
         )
         assert result > 0.0
 
     def test_high_latitude(self):
         """Test solar radiation at high latitude."""
         mid_lat = estimate_solar_radiation_from_time_and_clouds(
-            latitude=45.0, hour=12
+            latitude=45.0, hour=12, month=3
         )
         high_lat = estimate_solar_radiation_from_time_and_clouds(
-            latitude=70.0, hour=12
+            latitude=70.0, hour=12, month=3
         )
         assert high_lat < mid_lat
+
+    def test_winter_daytime_not_zero(self):
+        """December daytime keeps a realistic clear-sky maximum (was 0 W/m²)."""
+        noon = estimate_solar_radiation_from_time_and_clouds(
+            latitude=50.0, hour=12, month=12
+        )
+        morning = estimate_solar_radiation_from_time_and_clouds(
+            latitude=50.0, hour=9, month=12
+        )
+        assert 200.0 < noon < 400.0
+        assert 0.0 < morning < noon
 
 
 class TestGetUVRiskCategory:

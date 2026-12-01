@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [3.1.28] - 2026-11-28
 
 ### Fixed
+- `calculate_max_solar_radiation_for_location` no longer returns 0 W/m² in winter: the seasonal factor now keeps ~25 % of the summer peak in December (50°N: ~280 W/m²). Tests of `estimate_solar_radiation_from_time_and_clouds` pin the month, so they no longer fail depending on the date.
 - **Bright overcast shown as partly cloudy** — a uniform high overcast lets through half of the clear-sky light or more, so the radiation/theoretical-maximum ratio read ~35 % cloud. When the solar sensor publishes its own measured cloud cover (`cloud_coverage` attribute, e.g. RB-SRAIN01 Converter 0.1.2+ with two tilted sensors), it now takes precedence for `cloud_coverage` and the solar condition
 - **Temperature curve shifted by hours** — solar noon was calculated as `12 + longitude/15` UTC (wrong sign); at 21° E the daily maximum was forecast ~16–17 h local time instead of 12–13 h, and west of Greenwich it was shifted early. Sunrise was a fixed "solar noon − 6 h" in every season
 - **Short-term temperature forecast far too cold** (`forecast_temp_short`, e.g. −11 °C three hours after −4.4 °C): it read a non-existent attribute (always forecast code 13 = unsettled), subtracted a lapse-rate correction from the station temperature, and applied wind chill / heat index to the air temperature
