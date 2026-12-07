@@ -7,7 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
-## [3.1.28] - 2026-11-28
+## [3.1.28] - 2026-12-07
 
 ### Fixed
 - **Daytime dense mist shown as cloudy** — dense mist (dew point spread 1.0–1.5 °C, RH > 90 %, calm) counted only at night, so a misty overcast winter morning read "cloudy". It now also counts by day when the solar sensor shows the sun too weak to burn it off (transparency < 50 %). HA has no mist condition, so it shows as `fog`
