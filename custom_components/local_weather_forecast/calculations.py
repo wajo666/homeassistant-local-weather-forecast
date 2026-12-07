@@ -17,6 +17,20 @@ from .const import (
     FOG_RISK_LOW,
     FOG_RISK_MEDIUM,
     FOG_RISK_HIGH,
+    FOG_DEWPOINT_CRITICAL,
+    FOG_DEWPOINT_LIKELY,
+    FOG_DEWPOINT_MIST,
+    FOG_DEWPOINT_POSSIBLE,
+    FOG_HUMIDITY_CRITICAL,
+    FOG_HUMIDITY_HIGH,
+    FOG_HUMIDITY_MEDIUM,
+    FOG_HUMIDITY_MIST,
+    FOG_LEVEL_DENSE,
+    FOG_LEVEL_FOG,
+    FOG_LEVEL_LIGHT,
+    FOG_LEVEL_MIST,
+    FOG_WIND_CALM,
+    FOG_WIND_LIGHT,
     GRAVITY_CONSTANT,
     KELVIN_OFFSET,
     LAPSE_RATE,
@@ -603,6 +617,78 @@ def get_fog_risk(
             f"(spread={spread:.1f}°C, RH={humidity:.1f}%)"
         )
         return FOG_RISK_NONE
+
+
+def classify_fog(
+    spread: float,
+    humidity: float,
+    wind_speed: float,
+    favourable: bool,
+) -> Optional[str]:
+    """Observed fog level from dew point spread, humidity and wind (WMO).
+
+    The one rule for the weather condition, ``fog_detected`` and visibility.
+
+    Args:
+        spread: Temperature minus dew point in °C
+        humidity: Relative humidity in %
+        wind_speed: Wind speed in m/s
+        favourable: Night, or the sun too weak to burn fog off
+
+    Returns:
+        FOG_LEVEL_DENSE / FOG_LEVEL_FOG / FOG_LEVEL_LIGHT (fog), FOG_LEVEL_MIST
+        (not fog), or None
+    """
+    if spread < FOG_DEWPOINT_CRITICAL and humidity > FOG_HUMIDITY_CRITICAL:
+        return FOG_LEVEL_DENSE
+    if spread < FOG_DEWPOINT_LIKELY and humidity > FOG_HUMIDITY_HIGH and wind_speed < FOG_WIND_LIGHT:
+        return FOG_LEVEL_FOG
+    if (
+        favourable
+        and spread < FOG_DEWPOINT_POSSIBLE
+        and humidity > FOG_HUMIDITY_MEDIUM
+        and wind_speed < FOG_WIND_CALM
+    ):
+        return FOG_LEVEL_LIGHT
+    if spread < FOG_DEWPOINT_MIST and humidity > FOG_HUMIDITY_MIST:
+        return FOG_LEVEL_MIST
+    return None
+
+
+_FOG_VISIBILITY_CAP_KM = {
+    FOG_LEVEL_DENSE: 0.2,
+    FOG_LEVEL_FOG: 0.5,
+    FOG_LEVEL_LIGHT: 0.8,
+}
+
+
+def apply_fog_visibility(visibility_km: Optional[float], fog_level: Optional[str]) -> Optional[float]:
+    """Bring a humidity-based visibility in line with the observed fog level.
+
+    Fog caps visibility below 1 km; without fog it is 1 km or more (WMO fog
+    definition), and mist stays within 1-5 km.
+    """
+    if visibility_km is None:
+        return None
+    cap = _FOG_VISIBILITY_CAP_KM.get(fog_level)
+    if cap is not None:
+        return min(visibility_km, cap)
+    visibility_km = max(visibility_km, 1.0)
+    if fog_level == FOG_LEVEL_MIST:
+        visibility_km = min(visibility_km, 5.0)
+    return visibility_km
+
+
+def fog_adjustment_key(
+    temperature: float,
+    dewpoint: float,
+    humidity: Optional[float],
+) -> Optional[str]:
+    """Forecast adjustment key matching get_fog_risk (e.g. "medium_fog_risk")."""
+    risk = get_fog_risk(temperature, dewpoint, humidity)
+    if risk == FOG_RISK_NONE:
+        return None
+    return f"{risk}_fog_risk"
 
 
 def calculate_rain_probability_enhanced(

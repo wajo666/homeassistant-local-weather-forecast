@@ -71,6 +71,7 @@ from .calculations import (
     calculate_sea_level_pressure,
     get_atmosphere_stability,
     get_beaufort_number,
+    fog_adjustment_key,
     get_fog_risk,
     get_snow_risk,
     get_frost_risk,
@@ -2300,17 +2301,13 @@ class LocalForecastEnhancedSensor(LocalWeatherForecastEntity):
                 adjustment_details.append(get_adjustment_text(self.hass, "low_humidity", f"{humidity:.1f}"))
 
         # Dewpoint spread adjustment (fog/precipitation risk)
-        # Use fog risk levels consistently with get_fog_risk() thresholds
+        # Same level as the fog_risk attribute (get_fog_risk, uses humidity);
+        # spread alone said "high" while fog_risk said "medium"
         if dewpoint_spread is not None:
-            if dewpoint_spread < 1.5:  # HIGH fog risk
-                adjustments.append("high_fog_risk")
-                adjustment_details.append(get_adjustment_text(self.hass, "high_fog_risk", f"{dewpoint_spread:.1f}"))
-            elif 1.5 <= dewpoint_spread < 2.5:  # MEDIUM fog risk
-                adjustments.append("medium_fog_risk")
-                adjustment_details.append(get_adjustment_text(self.hass, "medium_fog_risk", f"{dewpoint_spread:.1f}"))
-            elif 2.5 <= dewpoint_spread < 4:  # LOW fog risk
-                adjustments.append("low_fog_risk")
-                adjustment_details.append(get_adjustment_text(self.hass, "low_fog_risk", f"{dewpoint_spread:.1f}"))
+            fog_key = fog_adjustment_key(temp, dewpoint, humidity)
+            if fog_key is not None:
+                adjustments.append(fog_key)
+                adjustment_details.append(get_adjustment_text(self.hass, fog_key, f"{dewpoint_spread:.1f}"))
 
         # Atmospheric stability (gust ratio)
         # Only evaluate for significant wind speeds (>3 m/s)

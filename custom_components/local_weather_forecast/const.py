@@ -151,7 +151,7 @@ LIGHTNING_PRESSURE_MAX: Final = 980.0  # hPa - Deep cyclone, embedded thundersto
 # Fog detection thresholds (WMO compliant)
 FOG_DEWPOINT_CRITICAL: Final = 0.5  # °C - Dense fog (vis <400m)
 FOG_DEWPOINT_LIKELY: Final = 1.0  # °C - Fog (vis 400-1000m)
-FOG_DEWPOINT_POSSIBLE: Final = 1.5  # °C - Light fog (night only)
+FOG_DEWPOINT_POSSIBLE: Final = 1.5  # °C - Light fog (night or weak sun)
 FOG_DEWPOINT_MIST: Final = 4.0  # °C - Mist (vis 1-5km)
 FOG_HUMIDITY_CRITICAL: Final = 95.0  # % - Dense fog threshold
 FOG_HUMIDITY_HIGH: Final = 90.0  # % - Fog threshold
@@ -223,6 +223,15 @@ FOG_RISK_NONE: Final = "none"
 FOG_RISK_LOW: Final = "low"
 FOG_RISK_MEDIUM: Final = "medium"
 FOG_RISK_HIGH: Final = "high"
+
+# Observed fog levels (classify_fog); light fog needs night or weak sun
+FOG_LEVEL_DENSE: Final = "dense"  # WMO 12, vis < 400 m
+FOG_LEVEL_FOG: Final = "fog"  # WMO 11, vis 400-1000 m
+FOG_LEVEL_LIGHT: Final = "light"  # WMO 10, vis ~1 km
+FOG_LEVEL_MIST: Final = "mist"  # WMO 30, vis 1-5 km, not fog
+FOG_LEVELS_FOG: Final = (FOG_LEVEL_DENSE, FOG_LEVEL_FOG, FOG_LEVEL_LIGHT)
+# Sun weaker than this fraction of clear sky cannot burn the fog off
+FOG_SUN_TRANSPARENCY_MAX: Final = 0.5
 
 # Snow risk levels
 SNOW_RISK_NONE: Final = "none"

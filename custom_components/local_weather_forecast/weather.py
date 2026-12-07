@@ -62,6 +62,8 @@ from .calculations import (
     calculate_theoretical_max_solar_radiation,
     calculate_uv_index_from_solar_radiation,
     calculate_visibility_from_humidity,
+    apply_fog_visibility,
+    classify_fog,
     get_atmosphere_stability,
     get_beaufort_number,
     get_comfort_level,
@@ -101,16 +103,10 @@ from .const import (
     LAPSE_RATE,
     PRESSURE_TYPE_RELATIVE,
     SENSOR_QC_LIMITS,
-    FOG_DEWPOINT_CRITICAL,
-    FOG_DEWPOINT_LIKELY,
-    FOG_DEWPOINT_MIST,
-    FOG_DEWPOINT_POSSIBLE,
-    FOG_HUMIDITY_CRITICAL,
-    FOG_HUMIDITY_HIGH,
-    FOG_HUMIDITY_MEDIUM,
-    FOG_HUMIDITY_MIST,
-    FOG_WIND_CALM,
-    FOG_WIND_LIGHT,
+    FOG_LEVEL_MIST,
+    FOG_LEVELS_FOG,
+    FOG_RISK_HIGH,
+    FOG_SUN_TRANSPARENCY_MAX,
     HAIL_GUST_MIN,
     CONVECTIVE_RISK_HIGH,
     HAIL_GUST_RATIO_MIN,
@@ -684,21 +680,12 @@ class LocalWeatherForecastWeather(WeatherEntity):
         # Calculate visibility from humidity and temperature (returns km)
         visibility_km = calculate_visibility_from_humidity(humidity, temp)
 
-        # Further reduce visibility if fog conditions detected
+        # Match the observed fog level (same rule as the condition):
+        # fog < 1 km, otherwise >= 1 km, mist 1-5 km
         dewpoint = self.native_dew_point
-
-        if dewpoint is not None and visibility_km is not None:
-            spread = temp - dewpoint
-
-            # Critical fog (spread < 0.5°C) = very low visibility
-            if spread < 0.5:
-                visibility_km = min(visibility_km, 0.2)  # < 200m
-            # High fog risk (spread < 1.0°C) = low visibility
-            elif spread < 1.0:
-                visibility_km = min(visibility_km, 0.5)  # < 500m
-            # Medium fog risk (spread < 1.5°C) = moderate visibility
-            elif spread < 1.5:
-                visibility_km = min(visibility_km, 1.0)  # < 1km
+        if dewpoint is not None:
+            fog_level = self._fog_level(temp, dewpoint, humidity, self.native_wind_speed)
+            visibility_km = apply_fog_visibility(visibility_km, fog_level)
 
         # Return km (Home Assistant auto-converts to miles for imperial users)
         if visibility_km is not None:
@@ -956,11 +943,10 @@ class LocalWeatherForecastWeather(WeatherEntity):
                             dewpoint_spread = temp - dewpoint
                             wind_speed = _cache['wind_speed'] or 0.0  # Use cached value
 
-                            # Check fog conditions (same logic as PRIORITY 2)
-                            if (dewpoint_spread < FOG_DEWPOINT_CRITICAL and humidity > FOG_HUMIDITY_CRITICAL) or \
-                               (dewpoint_spread < FOG_DEWPOINT_LIKELY and humidity > FOG_HUMIDITY_HIGH and wind_speed < FOG_WIND_LIGHT) or \
-                               (FOG_DEWPOINT_LIKELY <= dewpoint_spread < FOG_DEWPOINT_MIST and humidity > FOG_HUMIDITY_MIST and wind_speed < FOG_WIND_CALM):
-                                fog_also_present = True
+                            # Same rule as PRIORITY 2 (mist is not fog)
+                            fog_also_present = (
+                                self._fog_level(temp, dewpoint, humidity, wind_speed) in FOG_LEVELS_FOG
+                            )
 
                         # Precipitation type: <-1°C snow, -1 to 4°C mixed, >4°C rain
 
@@ -1195,58 +1181,78 @@ class LocalWeatherForecastWeather(WeatherEntity):
                 )
 
 
-            # FOG: WMO thresholds - spread <1.5°C, RH >90%, calm winds
-            # Three levels: CRITICAL (<0.5°C), LIKELY (<1.0°C), POSSIBLE (<1.5°C night)
-
-            # Get wind speed for fog dissipation check - from cache
+            # FOG: WMO thresholds, one rule shared with fog_detected and
+            # visibility (classify_fog). Light fog needs night or weak sun.
             wind_speed = _cache['wind_speed'] or 0.0
+            fog_level = self._fog_level(temp, dewpoint, humidity, wind_speed)
 
-            # Night by the sun (fog forms easier, less likely to dissipate).
-            # Up to 3.1.27 this was a fixed 20:00-06:00 regardless of season.
-            is_night = self._is_night()
-
-            # LEVEL 1: CRITICAL FOG (WMO Code 12 - Dense fog)
-            # Dense fog, visibility < 400m
-            if dewpoint_spread < FOG_DEWPOINT_CRITICAL and humidity > FOG_HUMIDITY_CRITICAL:
+            if fog_level in FOG_LEVELS_FOG:
                 _LOGGER.debug(
-                    f"Weather: FOG (CRITICAL) - spread={dewpoint_spread:.1f}°C, "
-                    f"humidity={humidity:.1f}%, wind={wind_speed:.1f} m/s, "
-                    f"hour={current_hour} (dense fog, visibility < 400m, WMO code 12)"
+                    f"Weather: FOG ({fog_level}) - spread={dewpoint_spread:.1f}°C, "
+                    f"humidity={humidity:.1f}%, wind={wind_speed:.1f} m/s, hour={current_hour}"
                 )
                 return ATTR_CONDITION_FOG
-
-            # LEVEL 2: LIKELY FOG (WMO Code 11 - Fog)
-            # Moderate fog, visibility 400-1000m, requires calm weather
-            # WMO compliant: spread < 1.0°C + RH > 90%
-            elif dewpoint_spread < FOG_DEWPOINT_LIKELY and humidity > FOG_HUMIDITY_MEDIUM and wind_speed < FOG_WIND_LIGHT:
+            if fog_level == FOG_LEVEL_MIST:
+                # WMO code 30, visibility 1-5 km: not fog, HA has no mist condition
                 _LOGGER.debug(
-                    f"Weather: FOG (LIKELY) - spread={dewpoint_spread:.1f}°C, "
-                    f"humidity={humidity:.1f}%, wind={wind_speed:.1f} m/s, "
-                    f"hour={current_hour} (fog, calm weather, WMO code 11)"
-                )
-                return ATTR_CONDITION_FOG
-
-            # LEVEL 3: POSSIBLE FOG (WMO Code 10 - Light fog, night only)
-            # Light fog, visibility 500-1000m, night only + very calm
-            # WMO compliant: spread 1.0-1.5°C + RH > 90%
-            elif is_night and FOG_DEWPOINT_LIKELY <= dewpoint_spread < FOG_DEWPOINT_POSSIBLE and humidity > FOG_HUMIDITY_MEDIUM and wind_speed < FOG_WIND_CALM:
-                _LOGGER.debug(
-                    f"Weather: FOG (POSSIBLE, night) - spread={dewpoint_spread:.1f}°C, "
-                    f"humidity={humidity:.1f}%, wind={wind_speed:.1f} m/s, "
-                    f"hour={current_hour} (light fog at night, WMO code 10)"
-                )
-                return ATTR_CONDITION_FOG
-
-            # MIST (WMO Code 30 - not fog)
-            # High humidity but spread too large for fog (1.5-4°C per WMO)
-            # Show as CLOUDY, not FOG (HA has no dedicated MIST condition)
-            elif FOG_DEWPOINT_POSSIBLE <= dewpoint_spread < 4.0 and humidity > FOG_HUMIDITY_MIST:
-                _LOGGER.debug(
-                    f"Weather: MIST detected (not fog) - spread={dewpoint_spread:.1f}°C, "
-                    f"humidity={humidity:.1f}%, wind={wind_speed:.1f} m/s "
-                    f"(WMO code 30: mist, visibility 1-5km, show as CLOUDY)"
+                    f"Weather: MIST (not fog) - spread={dewpoint_spread:.1f}°C, "
+                    f"humidity={humidity:.1f}%, wind={wind_speed:.1f} m/s"
                 )
         return None
+
+    def _solar_transparency(self, solar_state, sun_state) -> tuple[float | None, float | None]:
+        """(transparency 0-1, theoretical max W/m²) from the solar sensor.
+
+        Transparency is the cloud cover the sensor measures itself, else
+        measured / clear-sky radiation. None when the sun is too low
+        (< 10 W/m² theoretical) or data is missing.
+        """
+        if not solar_state or not sun_state or solar_state.state in ("unknown", "unavailable", None):
+            return None, None
+        try:
+            raw_value = float(solar_state.state)
+        except (ValueError, TypeError):
+            return None, None
+        unit = solar_state.attributes.get("unit_of_measurement", "W/m²")
+        converted = UnitConverter.convert_solar_radiation(raw_value, unit)
+        solar_radiation = self._validate_sensor_value(
+            converted, "solar_radiation", self._get_config(CONF_SOLAR_RADIATION_SENSOR)
+        )
+        if solar_radiation is None or solar_radiation < 0:
+            return None, None
+        theoretical_max = calculate_theoretical_max_solar_radiation(
+            solar_elevation_deg=sun_state.attributes.get("elevation", 0),
+            elevation_m=self.hass.config.elevation or 0,
+            linke_turbidity=3.0,
+        )
+        if theoretical_max < 10:
+            return None, theoretical_max
+        measured = _sensor_cloud_coverage(solar_state)
+        if measured is not None:
+            return 1 - measured / 100, theoretical_max
+        return solar_radiation / theoretical_max, theoretical_max
+
+    def _fog_favourable(self) -> bool:
+        """Night, or daytime sun too weak to burn fog off (solar sensor)."""
+        if self._is_night():
+            return True
+        solar_id = self._get_config(CONF_SOLAR_RADIATION_SENSOR)
+        if not solar_id:
+            return False
+        sun_state = self.hass.states.get("sun.sun")
+        transparency, theoretical_max = self._solar_transparency(
+            self.hass.states.get(solar_id), sun_state
+        )
+        if transparency is None:
+            # Sun just above the horizon has no strength either
+            return theoretical_max is not None and theoretical_max < 10
+        return transparency < FOG_SUN_TRANSPARENCY_MAX
+
+    def _fog_level(self, temp, dewpoint, humidity, wind_speed) -> str | None:
+        """Observed fog level (classify_fog) for the current sun conditions."""
+        if temp is None or dewpoint is None or humidity is None:
+            return None
+        return classify_fog(temp - dewpoint, humidity, wind_speed or 0.0, self._fog_favourable())
 
     def _condition_from_sky_and_models(self, _cache: dict) -> str:
         """PRIORITY 3+: cloudiness from the solar sensor, forecast models, wind."""
@@ -1258,58 +1264,22 @@ class LocalWeatherForecastWeather(WeatherEntity):
         solar_sensor_id = self._get_config(CONF_SOLAR_RADIATION_SENSOR)
         
         if solar_sensor_id and self.hass.states.is_state('sun.sun', 'above_horizon'):
-            solar_state = _cache['solar']
-            sun_state = _cache['sun']
-            
-            if solar_state and sun_state and solar_state.state not in ("unknown", "unavailable", None):
-                try:
-                    # Get measured solar radiation
-                    raw_value = float(solar_state.state)
-                    unit = solar_state.attributes.get("unit_of_measurement", "W/m²")
-                    converted = UnitConverter.convert_solar_radiation(raw_value, unit)
-                    solar_radiation = self._validate_sensor_value(converted, "solar_radiation", solar_sensor_id)
-                    if solar_radiation is None:
-                        raise ValueError("QC rejected")
-                    
-                    # Calculate theoretical maximum
-                    solar_elevation_deg = sun_state.attributes.get("elevation", 0)
-                    elevation = self.hass.config.elevation or 0
-                    theoretical_max = calculate_theoretical_max_solar_radiation(
-                        solar_elevation_deg=solar_elevation_deg,
-                        elevation_m=elevation,
-                        linke_turbidity=3.0
-                    )
-                    
-                    # Cache for attributes
-                    self._theoretical_max_solar = theoretical_max
-                    
-                    # Only use solar if sun is high enough (theoretical_max >= 10 W/m²)
-                    if theoretical_max >= 10 and solar_radiation >= 0:
-                        # Calculate transparency: actual / theoretical, or from
-                        # the cloud cover the solar sensor measures itself
-                        measured = _sensor_cloud_coverage(solar_state)
-                        if measured is not None:
-                            transparency = 1 - measured / 100
-                        else:
-                            transparency = solar_radiation / theoretical_max
-                        
-                        # WMO oktas mapping: 0-2=sunny, 3-4=partly_cloudy, 5-7=cloudy, 8=overcast
-                        if transparency >= 0.75:  # >75% = 0-2 oktas (clear)
-                            solar_cloudiness = ATTR_CONDITION_SUNNY
-                        elif transparency >= 0.50:  # 50-75% = 3-4 oktas (scattered)
-                            solar_cloudiness = ATTR_CONDITION_PARTLYCLOUDY
-                        elif transparency >= 0.25:  # 25-50% = 5-6 oktas (broken)
-                            solar_cloudiness = ATTR_CONDITION_CLOUDY
-                        else:  # <25% = 7-8 oktas (overcast)
-                            solar_cloudiness = ATTR_CONDITION_CLOUDY
-                        
-                        _LOGGER.debug(
-                            f"Weather: SOLAR → {solar_cloudiness} "
-                            f"(measured={solar_radiation:.0f} W/m², max={theoretical_max:.0f} W/m², "
-                            f"transparency={transparency:.1%}, sun_elevation={solar_elevation_deg:.1f}°)"
-                        )
-                except (ValueError, TypeError) as e:
-                    _LOGGER.debug(f"Weather: Solar calculation error: {e}")
+            transparency, theoretical_max = self._solar_transparency(_cache['solar'], _cache['sun'])
+            if theoretical_max is not None:
+                # Cache for attributes
+                self._theoretical_max_solar = theoretical_max
+            if transparency is not None:
+                # WMO oktas mapping: 0-2=sunny, 3-4=partly_cloudy, 5-8=cloudy
+                if transparency >= 0.75:  # >75% = 0-2 oktas (clear)
+                    solar_cloudiness = ATTR_CONDITION_SUNNY
+                elif transparency >= 0.50:  # 50-75% = 3-4 oktas (scattered)
+                    solar_cloudiness = ATTR_CONDITION_PARTLYCLOUDY
+                else:  # <50% = 5-8 oktas (broken to overcast)
+                    solar_cloudiness = ATTR_CONDITION_CLOUDY
+                _LOGGER.debug(
+                    f"Weather: SOLAR → {solar_cloudiness} "
+                    f"(max={theoretical_max:.0f} W/m², transparency={transparency:.1%})"
+                )
 
         # ========================================================================
         # PHASE 2: PRESSURE-BASED CURRENT STATE
@@ -1946,19 +1916,10 @@ class LocalWeatherForecastWeather(WeatherEntity):
             attrs["dewpoint_spread"] = round(spread, 2)
             attrs["dew_point"] = round(dewpoint, 2)
 
-            # Check if fog is CURRENTLY present (not just risk)
-            # This is useful when condition shows precipitation but fog is also present
-            wind_speed = self.native_wind_speed or 0.0
-            humidity = self.humidity or 0.0
-            current_hour = datetime.now().hour
-            is_night = current_hour < 6 or current_hour >= 20
-
-            fog_detected = False
-            if (spread < 0.5 and humidity > 95) or \
-               (spread < 1.0 and humidity > 93 and wind_speed < 3.0) or \
-               (1.5 <= spread < 2.5 and humidity > 85 and wind_speed < 2.0) or \
-               (is_night and 1.0 <= spread < 1.5 and humidity > 90 and wind_speed < 2.0):
-                fog_detected = True
+            # Check if fog is CURRENTLY present (not just risk), same rule as
+            # the condition; useful when precipitation hides it
+            fog_level = self._fog_level(temp, dewpoint, humidity, self.native_wind_speed)
+            fog_detected = fog_level in FOG_LEVELS_FOG
 
             attrs["fog_detected"] = fog_detected
 
@@ -2075,7 +2036,8 @@ class LocalWeatherForecastWeather(WeatherEntity):
 
         # Add visibility estimate based on fog risk
         if "fog_risk" in attrs:
-            fog_risk = attrs["fog_risk"]
+            # Fog present means < 1 km whatever the risk level says
+            fog_risk = FOG_RISK_HIGH if attrs.get("fog_detected") else attrs["fog_risk"]
             attrs["visibility_estimate"] = get_visibility_estimate(self.hass, fog_risk)
 
         # Export theoretical_max_solar for use in solar_radiation_enhanced.yaml
