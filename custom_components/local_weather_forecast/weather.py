@@ -104,6 +104,7 @@ from .const import (
     PRESSURE_TYPE_RELATIVE,
     SENSOR_QC_LIMITS,
     FOG_LEVEL_MIST,
+    FOG_LEVELS_CONDITION,
     FOG_LEVELS_FOG,
     FOG_RISK_HIGH,
     FOG_SUN_TRANSPARENCY_MAX,
@@ -685,7 +686,7 @@ class LocalWeatherForecastWeather(WeatherEntity):
         dewpoint = self.native_dew_point
         if dewpoint is not None:
             fog_level = self._fog_level(temp, dewpoint, humidity, self.native_wind_speed)
-            visibility_km = apply_fog_visibility(visibility_km, fog_level)
+            visibility_km = apply_fog_visibility(visibility_km, fog_level, temp - dewpoint)
 
         # Return km (Home Assistant auto-converts to miles for imperial users)
         if visibility_km is not None:
@@ -1182,18 +1183,19 @@ class LocalWeatherForecastWeather(WeatherEntity):
 
 
             # FOG: WMO thresholds, one rule shared with fog_detected and
-            # visibility (classify_fog). Light fog needs night or weak sun.
+            # visibility (classify_fog). Dense mist (light) needs night or weak
+            # sun and is shown as fog: HA has no mist condition.
             wind_speed = _cache['wind_speed'] or 0.0
             fog_level = self._fog_level(temp, dewpoint, humidity, wind_speed)
 
-            if fog_level in FOG_LEVELS_FOG:
+            if fog_level in FOG_LEVELS_CONDITION:
                 _LOGGER.debug(
                     f"Weather: FOG ({fog_level}) - spread={dewpoint_spread:.1f}°C, "
                     f"humidity={humidity:.1f}%, wind={wind_speed:.1f} m/s, hour={current_hour}"
                 )
                 return ATTR_CONDITION_FOG
             if fog_level == FOG_LEVEL_MIST:
-                # WMO code 30, visibility 1-5 km: not fog, HA has no mist condition
+                # WMO mist, visibility 1-5 km, humid but not calm/saturated: show sky
                 _LOGGER.debug(
                     f"Weather: MIST (not fog) - spread={dewpoint_spread:.1f}°C, "
                     f"humidity={humidity:.1f}%, wind={wind_speed:.1f} m/s"
@@ -1916,12 +1918,13 @@ class LocalWeatherForecastWeather(WeatherEntity):
             attrs["dewpoint_spread"] = round(spread, 2)
             attrs["dew_point"] = round(dewpoint, 2)
 
-            # Check if fog is CURRENTLY present (not just risk), same rule as
-            # the condition; useful when precipitation hides it
+            # WMO fog (< 1 km) CURRENTLY present (not just risk), same rule as
+            # the condition; dense mist shows the fog icon but is not fog
             fog_level = self._fog_level(temp, dewpoint, humidity, self.native_wind_speed)
             fog_detected = fog_level in FOG_LEVELS_FOG
 
-            attrs["fog_detected"] = fog_detected
+            attrs["fog_detected"] = fog_detected  # WMO fog, visibility < 1 km
+            attrs["fog_level"] = fog_level or "none"  # dense / fog / light (mist) / mist
 
             _LOGGER.debug(
                 f"Weather: Fog risk={fog_risk_level}, fog_detected={fog_detected}, "

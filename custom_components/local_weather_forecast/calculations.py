@@ -628,16 +628,17 @@ def classify_fog(
     """Observed fog level from dew point spread, humidity and wind (WMO).
 
     The one rule for the weather condition, ``fog_detected`` and visibility.
+    WMO: fog is visibility < 1 km, mist (BR) 1-5 km.
 
     Args:
         spread: Temperature minus dew point in °C
         humidity: Relative humidity in %
         wind_speed: Wind speed in m/s
-        favourable: Night, or the sun too weak to burn fog off
+        favourable: Night, or the sun too weak to burn mist off
 
     Returns:
-        FOG_LEVEL_DENSE / FOG_LEVEL_FOG / FOG_LEVEL_LIGHT (fog), FOG_LEVEL_MIST
-        (not fog), or None
+        FOG_LEVEL_DENSE / FOG_LEVEL_FOG (fog), FOG_LEVEL_LIGHT (dense mist,
+        shown as the fog condition), FOG_LEVEL_MIST (mist), or None
     """
     if spread < FOG_DEWPOINT_CRITICAL and humidity > FOG_HUMIDITY_CRITICAL:
         return FOG_LEVEL_DENSE
@@ -658,25 +659,30 @@ def classify_fog(
 _FOG_VISIBILITY_CAP_KM = {
     FOG_LEVEL_DENSE: 0.2,
     FOG_LEVEL_FOG: 0.5,
-    FOG_LEVEL_LIGHT: 0.8,
 }
 
 
-def apply_fog_visibility(visibility_km: Optional[float], fog_level: Optional[str]) -> Optional[float]:
+def apply_fog_visibility(
+    visibility_km: Optional[float],
+    fog_level: Optional[str],
+    spread: Optional[float] = None,
+) -> Optional[float]:
     """Bring a humidity-based visibility in line with the observed fog level.
 
-    Fog caps visibility below 1 km; without fog it is 1 km or more (WMO fog
-    definition), and mist stays within 1-5 km.
+    Fog caps visibility below 1 km. Mist (WMO 1-5 km) is interpolated from the
+    dew point spread: 1 km at 1.0 °C up to 5 km at 4.0 °C. Without fog or mist
+    visibility is 1 km or more.
     """
     if visibility_km is None:
         return None
     cap = _FOG_VISIBILITY_CAP_KM.get(fog_level)
     if cap is not None:
         return min(visibility_km, cap)
-    visibility_km = max(visibility_km, 1.0)
-    if fog_level == FOG_LEVEL_MIST:
-        visibility_km = min(visibility_km, 5.0)
-    return visibility_km
+    if fog_level in (FOG_LEVEL_LIGHT, FOG_LEVEL_MIST):
+        if spread is None:
+            return min(max(visibility_km, 1.0), 5.0)
+        return min(max(1.0 + (spread - FOG_DEWPOINT_LIKELY) * 4.0 / 3.0, 1.0), 5.0)
+    return max(visibility_km, 1.0)
 
 
 def fog_adjustment_key(

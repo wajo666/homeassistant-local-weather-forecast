@@ -54,7 +54,17 @@ class TestApplyFogVisibility:
     def test_fog_levels_cap(self):
         assert apply_fog_visibility(10.0, FOG_LEVEL_DENSE) == pytest.approx(0.2)
         assert apply_fog_visibility(10.0, FOG_LEVEL_FOG) == pytest.approx(0.5)
-        assert apply_fog_visibility(10.0, FOG_LEVEL_LIGHT) == pytest.approx(0.8)
+
+    def test_dense_mist_is_wmo_mist_not_fog(self):
+        # 2026-12-07: spread 1.3 °C, photo showed ~1-3 km, not fog (< 1 km)
+        vis = apply_fog_visibility(0.8, FOG_LEVEL_LIGHT, 1.31)
+        assert 1.0 < vis < 2.0
+
+    def test_mist_from_spread(self):
+        assert apply_fog_visibility(0.8, FOG_LEVEL_MIST, 1.0) == pytest.approx(1.0)
+        assert apply_fog_visibility(0.8, FOG_LEVEL_MIST, 2.5) == pytest.approx(3.0)
+        assert apply_fog_visibility(0.8, FOG_LEVEL_MIST, 0.8) == pytest.approx(1.0)
+        assert apply_fog_visibility(0.8, FOG_LEVEL_MIST, 3.99) == pytest.approx(4.99, abs=0.01)
 
     def test_no_fog_never_below_1_km(self):
         # humidity alone gave 0.8 km while the condition said cloudy
@@ -123,3 +133,15 @@ class TestDaytimeFogCondition:
             "sun": _state("above_horizon", elevation=9.1),
         }
         assert ent._condition_from_fog(cache) == "fog"
+
+
+class TestWmoSplit:
+    def test_dense_mist_shown_as_fog_but_not_fog_detected(self):
+        from custom_components.local_weather_forecast.const import (
+            FOG_LEVELS_CONDITION,
+            FOG_LEVELS_FOG,
+        )
+
+        assert FOG_LEVEL_LIGHT in FOG_LEVELS_CONDITION
+        assert FOG_LEVEL_LIGHT not in FOG_LEVELS_FOG
+        assert FOG_LEVEL_MIST not in FOG_LEVELS_CONDITION
