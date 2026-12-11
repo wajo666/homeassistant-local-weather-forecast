@@ -18,10 +18,18 @@ here is an independent implementation.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime, timedelta
+import logging
 import math
+from typing import Any
 
+from homeassistant.components.recorder import get_instance, history
+
+from .const import DOMAIN
 from .forecast_data import SAGER_FORECAST_TEXTS
 from .sager_table import SAGER_TABLE
+
+_LOGGER = logging.getLogger(__name__)
 
 # Pressure levels 1..8 (sea-level hPa, lower bound of each level)
 _PRESSURE_LEVELS = (1029.46, 1019.3, 1012.53, 1005.76, 999.0, 988.8, 975.28)
@@ -193,3 +201,152 @@ def sager_text(letter: str, lang_index: int) -> str:
     if not texts:
         return letter
     return texts[lang_index] if 0 <= lang_index < len(texts) else texts[1]
+
+
+# ---------------------------------------------------------------------------
+# Tracker: keeps the last hours of pressure and wind for the 6-hour changes
+# ---------------------------------------------------------------------------
+
+# Changes are measured over this window (Sager's observation period)
+WINDOW = timedelta(hours=6)
+# The oldest sample must be at least this old, else the change is incomplete
+MIN_AGE = timedelta(hours=5)
+# Samples older than this are dropped
+KEEP = timedelta(hours=7)
+# At most one stored sample per this interval
+MIN_SPACING = timedelta(minutes=5)
+# Wind below this (m/s) is calm (Beaufort 0): the "Z" row, direction not needed
+CALM_MS = 0.3
+
+STATUS_OK = "ok"
+STATUS_WARMING_UP = "warming_up"
+STATUS_NO_WIND_DIRECTION = "no_wind_direction"
+STATUS_NO_SKY = "no_sky"
+STATUS_NO_FORECAST = "no_forecast"
+STATUS_DISABLED = "disabled"
+
+_Sample = tuple[datetime, float, "float | None", "float | None"]
+
+
+def _valid_bearing(bearing: float | None) -> float | None:
+    try:
+        value = float(bearing)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+    if math.isnan(value) or not 0.0 <= value <= 360.0:
+        return None
+    return value % 360.0
+
+
+class SagerTracker:
+    """Pressure and wind samples of one config entry, and the Sager forecast."""
+
+    def __init__(self) -> None:
+        self._samples: list[_Sample] = []
+
+    def add(
+        self,
+        now: datetime,
+        qnh: float,
+        bearing: float | None,
+        wind_speed_ms: float | None,
+    ) -> None:
+        """Store a reading (sea-level pressure, wind direction and speed)."""
+        sample = (now, float(qnh), _valid_bearing(bearing), wind_speed_ms)
+        if self._samples and now - self._samples[-1][0] < MIN_SPACING:
+            self._samples[-1] = sample
+        else:
+            self._samples.append(sample)
+        self._samples = [s for s in self._samples if now - s[0] <= KEEP]
+
+    async def async_bootstrap(
+        self,
+        hass: Any,
+        pressure_entity: str,
+        wind_dir_entity: str,
+        now: datetime,
+    ) -> None:
+        """Fill the last 6 hours from the recorder, so a restart needs no warm-up."""
+        start = now - WINDOW - timedelta(minutes=10)
+        recorder = get_instance(hass)
+
+        async def _states(entity_id: str) -> list[tuple[datetime, float]]:
+            result = await recorder.async_add_executor_job(
+                history.state_changes_during_period, hass, start, now, entity_id
+            )
+            values = []
+            for state in (result or {}).get(entity_id, []):
+                try:
+                    values.append((state.last_updated, float(state.state)))
+                except (TypeError, ValueError):
+                    continue
+            return values
+
+        try:
+            pressures = await _states(pressure_entity)
+            bearings = await _states(wind_dir_entity)
+        except Exception as err:  # recorder not ready or not installed
+            _LOGGER.debug("Sager bootstrap skipped: %s", err)
+            return
+
+        existing = self._samples
+        self._samples = []
+        for when, qnh in pressures:
+            bearing = None
+            for b_when, b_value in bearings:
+                if b_when <= when:
+                    bearing = b_value
+            self.add(when, qnh, bearing, None)
+        for sample in existing:
+            self.add(*sample)
+        _LOGGER.debug("Sager bootstrap: %d samples from the recorder", len(pressures))
+
+    def _oldest_in_window(self, now: datetime, need_bearing: bool) -> _Sample | None:
+        for sample in self._samples:
+            age = now - sample[0]
+            if MIN_AGE <= age <= WINDOW + MIN_SPACING and (
+                not need_bearing or sample[2] is not None
+            ):
+                return sample
+        return None
+
+    def predict(
+        self, now: datetime, latitude: float, sky_level: int | None
+    ) -> tuple[SagerResult | None, str]:
+        """Sager forecast from the stored samples, and a status for the UI."""
+        if not self._samples:
+            return None, STATUS_WARMING_UP
+        latest = self._samples[-1]
+        calm = latest[3] is not None and latest[3] < CALM_MS
+        if latest[2] is None and not calm:
+            return None, STATUS_NO_WIND_DIRECTION
+        old = self._oldest_in_window(now, need_bearing=not calm)
+        if old is None:
+            return None, STATUS_WARMING_UP
+        if sky_level is None:
+            return None, STATUS_NO_SKY
+
+        if calm:
+            direction, wind_trend = None, WIND_STEADY
+        else:
+            direction = sager_direction_index(latest[2], latitude)
+            wind_trend = sager_wind_trend(old[2], latest[2])
+        result = sager_lookup(
+            direction,
+            wind_trend,
+            sager_pressure_level(latest[1]),
+            sager_pressure_trend(latest[1] - old[1]),
+            sky_level,
+            calm,
+        )
+        if result is None:
+            return None, STATUS_NO_FORECAST
+        return result, STATUS_OK
+
+
+def get_sager_tracker(hass: Any, entry_id: str) -> SagerTracker:
+    """The tracker of a config entry (shared by all its entities)."""
+    trackers = hass.data.setdefault(f"{DOMAIN}_sager", {})
+    if entry_id not in trackers:
+        trackers[entry_id] = SagerTracker()
+    return trackers[entry_id]

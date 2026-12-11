@@ -87,6 +87,7 @@ from .language import (
     get_frost_risk_text,
     get_convective_risk_text,
 )
+from .sager import get_sager_tracker
 from .combined_model import (
     calculate_combined_forecast,
     calculate_weather_aware_temperature,
@@ -520,6 +521,14 @@ class LocalForecastMainSensor(LocalWeatherForecastEntity):
 
         # Schedule initial update after HA has finished starting up
         async def _initial_update(_hass):
+            wind_dir_id = self.config_entry.data.get(CONF_WIND_DIRECTION_SENSOR)
+            if wind_dir_id:
+                await get_sager_tracker(self.hass, self.config_entry.entry_id).async_bootstrap(
+                    self.hass,
+                    resolve_entity_id(self.hass, "sensor.local_forecast_pressure"),
+                    wind_dir_id,
+                    dt_util.utcnow(),
+                )
             await self.async_update()
             self.async_write_ha_state()
 
@@ -528,6 +537,22 @@ class LocalForecastMainSensor(LocalWeatherForecastEntity):
     async def _handle_sensor_update(self, event):
         """Handle source sensor state changes."""
         await self._throttled_update(self.async_update)
+
+    async def _feed_sager(self, p0: float | None) -> None:
+        """Store sea-level pressure and wind for the Sager 6-hour changes."""
+        config = self.config_entry.data
+        wind_dir_id = config.get(CONF_WIND_DIRECTION_SENSOR)
+        if not wind_dir_id or not p0:
+            return
+        bearing = await self._get_sensor_value(wind_dir_id, default=None, use_history=False)
+        speed = None
+        if wind_speed_id := config.get(CONF_WIND_SPEED_SENSOR):
+            speed = await self._get_sensor_value(
+                wind_speed_id, default=None, use_history=False, sensor_type="wind_speed"
+            )
+        get_sager_tracker(self.hass, self.config_entry.entry_id).add(
+            dt_util.utcnow(), p0, bearing, speed
+        )
 
     async def async_update(self) -> None:
         """Update the sensor."""
@@ -566,6 +591,8 @@ class LocalForecastMainSensor(LocalWeatherForecastEntity):
             self._temp_history = [(ts, t) for ts, t in self._temp_history if ts > cutoff]
             avg_temp = sum(t for _, t in self._temp_history) / len(self._temp_history)
             p0 = self._calculate_sea_level_pressure(pressure or 1013.25, avg_temp, elevation)
+
+        await self._feed_sager(p0)
 
         # Calculate wind factors
         hemisphere = self.config_entry.data.get(CONF_HEMISPHERE, DEFAULT_HEMISPHERE)
