@@ -7,6 +7,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
+## [3.1.30] - 2026-12-11
+
+### Fixed
+- **Rain shown as snow and rain (`snowy-rainy`)** — the precipitation type used air temperature only: everything from −1 to 4 °C was mixed unless it was ≤ 1 °C and dry or ≥ 3 °C and humid, so rain at 2.8 °C and RH 96 % read "snowy-rainy". Humidity also worked the wrong way round (humid air melts snow, it does not make it mixed). The type now follows the wet-bulb temperature Tw (Stull 2011): Tw ≤ 0.5 °C snow, 0.5–1.5 °C mixed, ≥ 1.5 °C rain (50 % snow at Tw ≈ 1 °C, Ding et al. 2014; Sims & Liu 2015). Without humidity the air is taken as saturated (Tw = T)
+- **Four different snow rules** — the rain-sensor condition, the pressure fallback (−1/4 °C), the hourly forecast (snow at T ≤ 2 °C) and the daily forecast (snow at an average ≤ 2 °C) each had their own thresholds, and the rain probability sensor a fifth (mixed at 2–4 °C). All now use `classify_precipitation_type`; the hourly and daily forecasts use the predicted humidity, and the daily forecast can show `snowy-rainy`
+
+
 ## [3.1.29] - 2026-12-07
 
 ### Fixed
