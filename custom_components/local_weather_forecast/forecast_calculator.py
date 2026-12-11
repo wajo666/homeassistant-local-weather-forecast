@@ -153,10 +153,6 @@ class PressureModel:
         # Clamp to realistic atmospheric pressure range (910-1085 hPa)
         result = max(910.0, min(1085.0, predicted))
 
-        _LOGGER.debug(
-            f"PressureModel: {hours_ahead}h → {result:.1f} hPa "
-            f"(current={self.current_pressure:.1f}, change={total_change:+.1f}, rate={self.change_rate_3h:+.1f}/3h)"
-        )
 
         return result
 
@@ -403,13 +399,6 @@ class ZambrettiForecaster:
                 # Check if time is before sunrise or after sunset
                 is_night = check_time < sunrise or check_time > sunset
 
-                _LOGGER.debug(
-                    f"Future time check: "
-                    f"check={check_time.strftime('%Y-%m-%d %H:%M')}, "
-                    f"sunset={sunset.strftime('%Y-%m-%d %H:%M')}, "
-                    f"sunrise={sunrise.strftime('%Y-%m-%d %H:%M')} → "
-                    f"is_night={is_night}"
-                )
 
                 return is_night
 
@@ -481,9 +470,6 @@ class RainProbabilityCalculator:
         # Clamp to 0-100
         result = max(0, min(100, base_prob))
 
-        _LOGGER.debug(
-            f"RainProb: code={forecast_code} → {result}%"
-        )
 
         return result
 
@@ -946,13 +932,6 @@ class HourlyForecastGenerator:
                     
                     # Use predicted humidity if available, otherwise fall back to current
                     humidity = predicted_humidity if predicted_humidity is not None else current_humidity
-                    
-                    if predicted_humidity is not None:
-                        _LOGGER.debug(
-                            f"💧 Forecast h{hour_offset}: RH prediction "
-                            f"{current_humidity:.1f}% → {predicted_humidity:.1f}% "
-                            f"(T: {current_temp:.1f}°C → {future_temp:.1f}°C, ΔP={pressure_change:+.1f}hPa)"
-                        )
 
             # Normal forecast mapping for ALL hours (including hour 0)
             condition = map_forecast_to_condition(
@@ -1099,13 +1078,6 @@ class HourlyForecastGenerator:
                 # Check if time is before sunrise or after sunset
                 is_night = check_time < sunrise or check_time > sunset
 
-                _LOGGER.debug(
-                    f"Future time check: "
-                    f"check={check_time.strftime('%Y-%m-%d %H:%M')}, "
-                    f"sunset={sunset.strftime('%Y-%m-%d %H:%M')}, "
-                    f"sunrise={sunrise.strftime('%Y-%m-%d %H:%M')} → "
-                    f"is_night={is_night}"
-                )
 
                 return is_night
 
@@ -1279,7 +1251,6 @@ class HourlyForecastGenerator:
             # NO condition adjustments - trust the orchestrated models!
             # ═══════════════════════════════════════════════════════════════
             humidity = None
-            hour_offset = (future_time - datetime.now(timezone.utc)).total_seconds() / 3600
             
             if hasattr(self.temperature_model, 'humidity') and self.temperature_model.humidity is not None:
                 current_humidity = self.temperature_model.humidity
@@ -1299,13 +1270,6 @@ class HourlyForecastGenerator:
                     
                     # Use predicted humidity if available, otherwise fall back to current
                     humidity = predicted_humidity if predicted_humidity is not None else current_humidity
-                    
-                    if predicted_humidity is not None:
-                        _LOGGER.debug(
-                            f"💧 Enhanced h{hour_offset:.0f}: RH prediction "
-                            f"{current_humidity:.1f}% → {predicted_humidity:.1f}% "
-                            f"(T: {current_temp:.1f}°C → {temperature:.1f}°C, ΔP={pressure_change:+.1f}hPa)"
-                        )
 
             condition = map_forecast_to_condition(
                 forecast_letter=forecast_letter,
@@ -1352,10 +1316,6 @@ class HourlyForecastGenerator:
             # ═══════════════════════════════════════════════════════════════
             
             # Log for transparency
-            _LOGGER.debug(
-                f"Enhanced h{hour_offset:.0f}: condition={condition}, rain_prob={rain_prob}% "
-                f"(code={condition_code})"
-            )
             
             # Calculate dew point from predicted temperature and humidity
             dewpoint_temp = None

@@ -59,10 +59,6 @@ def get_language_index(hass: HomeAssistant) -> int:
             configured_lang = entry.options.get(CONF_LANGUAGE) or entry.data.get(CONF_LANGUAGE)
             if configured_lang and configured_lang in LANGUAGE_MAP:
                 lang_index = LANGUAGE_MAP[configured_lang]
-                _LOGGER.debug(
-                    f"Language detection: config={configured_lang} → index={lang_index} "
-                    f"(0=de, 1=en, 2=el, 3=it, 4=sk)"
-                )
                 return lang_index
     except (AttributeError, TypeError):
         pass
@@ -71,10 +67,6 @@ def get_language_index(hass: HomeAssistant) -> int:
     ha_language = hass.config.language
     lang_index = LANGUAGE_MAP.get(ha_language, DEFAULT_LANGUAGE_INDEX)
 
-    _LOGGER.debug(
-        f"Language detection: HA system language={ha_language} → index={lang_index} "
-        f"(0=de, 1=en, 2=el, 3=it, 4=sk)"
-    )
 
     return lang_index
 
@@ -93,7 +85,6 @@ def get_wind_type(hass: HomeAssistant, beaufort_number: int) -> str:
 
     if 0 <= beaufort_number < len(WIND_TYPES):
         result = WIND_TYPES[beaufort_number][lang_index]
-        _LOGGER.debug(f"Wind type for Beaufort {beaufort_number}: {result}")
         return result
 
     # Fallback

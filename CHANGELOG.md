@@ -15,6 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Rain probability MOS** — with a rain sensor, an online logistic regression per lead time learns from the forecast chance, pressure tendency, humidity, dew point spread, wind direction and cloud cover against the measured rain. It replaces the band calibration only after 200 checked hours and a smaller Brier score. Attributes `rain_mos_samples`, `rain_mos_brier`, `rain_mos_active`
 - **Options** `enable_analog`, `analog_history_import`, `enable_rain_mos` (Configure, default on)
 
+### Changed
+- **Less debug logging** — routine per-call lines (unit conversions, language detection, dew point, forecast text lookup, every step of Zambretti/Negretti and every forecast hour) are no longer logged; debug logging is about a quarter of its former volume
+
 ### Fixed
 - **Sager stopped on one missed wind vane reading** — a gap of up to 30 minutes now keeps the last measured direction; a longer gap still shows `no_wind_direction`
 - **Latitude 0° (equator)** was treated as "not set" and replaced by the default latitude

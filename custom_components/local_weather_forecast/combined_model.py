@@ -88,11 +88,6 @@ def calculate_combined_forecast_with_time(
             )
             forecast_number = 5
 
-    _LOGGER.debug(
-        f"{source}: P={current_pressure:.1f} hPa, ΔP={pressure_change:+.1f} hPa, "
-        f"h={hours_ahead}: Z={zambretti_num} N={negretti_num} S={sager_code} → {forecast_number}"
-        f"{' (consensus)' if consensus else ''}"
-    )
     return (forecast_number, zambretti_weight, negretti_weight, consensus)
 
 
@@ -276,10 +271,6 @@ def generate_enhanced_hourly_forecast(
             forecast_code = forecast_result[1]
             confidence = forecast_result[3]
 
-            _LOGGER.debug(
-                f"🎯 Hour {hour}: PERSISTENCE → {forecast_text} "
-                f"(code={forecast_code}, confidence={confidence:.0%})"
-            )
 
         elif hour <= 3:
             # ═══════════════════════════════════════
@@ -309,10 +300,6 @@ def generate_enhanced_hourly_forecast(
             forecast_code = forecast_result[1]
             confidence = forecast_result[3]
 
-            _LOGGER.debug(
-                f"🎯 Hour {hour}: WMO SIMPLE → {forecast_text} "
-                f"(code={forecast_code}, confidence={confidence:.0%})"
-            )
 
         elif hour <= 6:
             # ═══════════════════════════════════════
@@ -376,10 +363,6 @@ def generate_enhanced_hourly_forecast(
             # Blended confidence
             confidence = wmo_result[3] * wmo_weight + (0.85 if consensus else 0.78) * td_weight
 
-            _LOGGER.debug(
-                f"🎯 Hour {hour}: BLEND → {forecast_text} "
-                f"(WMO:{wmo_weight:.0%}, TD:{td_weight:.0%}, confidence={confidence:.0%})"
-            )
 
         else:
             # ═══════════════════════════════════════
@@ -411,11 +394,6 @@ def generate_enhanced_hourly_forecast(
             # Confidence based on model agreement
             confidence = 0.85 if consensus else 0.78
 
-            _LOGGER.debug(
-                f"🎯 Hour {hour}: barometric → {forecast_text} "
-                f"(Z:{zambretti_weight:.0%}/N:{negretti_weight:.0%}, "
-                f"confidence={confidence:.0%})"
-            )
 
         # ═══════════════════════════════════════
         # BUILD HOURLY FORECAST DICT
@@ -713,12 +691,6 @@ def calculate_weather_aware_temperature(
     # Apply absolute limits
     predicted = max(-40.0, min(50.0, predicted))
 
-    _LOGGER.debug(
-        f"🌡️ Temperature h{hour}: {predicted:.1f}°C "
-        f"(base={current_temp:.1f}, fcst_trend={trend_change:+.1f} [bias={forecast_bias:+.3f}°C/h], "
-        f"diurnal={diurnal_change:+.1f}, nowcast={nowcast_change:+.1f}, weather={weather_adjustment:+.1f}, "
-        f"amp={amplitude:.1f}, humid={humidity_effect:+.1f})"
-    )
 
     return round(predicted, 1)
 

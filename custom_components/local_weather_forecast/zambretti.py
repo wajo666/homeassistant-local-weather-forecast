@@ -48,10 +48,6 @@ def calculate_zambretti_forecast(
     Returns:
         [forecast_text, forecast_number, letter_code]
     """
-    _LOGGER.debug(
-        f"Zambretti: Input - p0={p0:.1f} hPa, pressure_change={pressure_change:.2f} hPa, "
-        f"wind_data={wind_data}, lang_index={lang_index}"
-    )
 
     # Determine pressure trend
     if pressure_change <= PRESSURE_TREND_FALLING:
@@ -61,10 +57,6 @@ def calculate_zambretti_forecast(
     else:
         trend = 0  # Steady
 
-    _LOGGER.debug(
-        f"Zambretti: Pressure trend={'FALLING' if trend == -1 else 'RISING' if trend == 1 else 'STEADY'} "
-        f"(change={pressure_change:.2f} hPa)"
-    )
 
     # Get current month for season adjustment
     current_month = datetime.now().month
@@ -72,7 +64,6 @@ def calculate_zambretti_forecast(
     if hemisphere == "south":
         is_summer = not is_summer
 
-    _LOGGER.debug(f"Zambretti: Month={current_month}, is_summer={is_summer}")
 
     # Zambretti number from sea-level pressure; each trend has its own scale
     # (falling 1-9, steady 10-19, rising 20-32)
@@ -87,9 +78,6 @@ def calculate_zambretti_forecast(
         if is_summer:
             z_before_wind += 1  # Summer
 
-    _LOGGER.debug(
-        f"Zambretti: trend={trend}, p0={p0:.1f} hPa → z={z_before_wind} (before wind)"
-    )
 
     # Apply wind correction (south wind worse, see zambretti_wind_factors)
     wind_fak = wind_data[0]
@@ -99,16 +87,8 @@ def calculate_zambretti_forecast(
 
     # Outside its trend's scale the pressure is beyond the forecaster's range
     # (e.g. steady > 1033 hPa or falling < 985 hPa): use the scale's end.
-    z_original = z
     z_min, z_max = Z_RANGES[trend]
     z = max(z_min, min(z_max, z))
-    extreme_condition = None
-    if z != z_original:
-        extreme_condition = "beyond_scale"
-        _LOGGER.debug(
-            f"Zambretti: z={z_original} outside {z_min}-{z_max} for trend {trend} "
-            f"(p0={p0:.1f} hPa), using z={z}"
-        )
 
     z = int(round(z))
     forecast_type = _map_zambretti_to_forecast(z)
@@ -117,10 +97,6 @@ def calculate_zambretti_forecast(
     from .forecast_mapping import get_forecast_text
     forecast_text = get_forecast_text(forecast_num=forecast_type, lang_index=lang_index)
 
-    _LOGGER.debug(
-        f"Zambretti: RESULT - z={z} (raw={z_original}, {extreme_condition or 'in scale'}), "
-        f"forecast_code={forecast_type}, letter={letter_code}, text='{forecast_text}'"
-    )
 
     # Return [text, code, letter] - forecast_calculator expects 3 items
     return [forecast_text, forecast_type, letter_code]

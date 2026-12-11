@@ -69,7 +69,6 @@ def calculate_dewpoint(temperature: float, humidity: float) -> Optional[float]:
         # Calculate dew point
         dewpoint = (b * alpha) / (a - alpha)
 
-        _LOGGER.debug(f"Dewpoint: T={temperature:.1f}°C, RH={humidity:.1f}% → Dewpoint={dewpoint:.1f}°C")
 
         return round(dewpoint, 1)
     except (ValueError, ZeroDivisionError) as e:
@@ -249,11 +248,6 @@ def calculate_future_humidity(
         # ~1 % of its value). The correction used up to 3.1.30 had the opposite
         # sign; the effect is negligible either way.
         
-        _LOGGER.debug(
-            f"FutureRH: T={current_temperature:.1f}°C → {future_temperature:.1f}°C, "
-            f"RH={current_humidity:.1f}% → {future_humidity:.1f}% "
-            f"(ΔT={future_temperature-current_temperature:+.1f}°C, ΔP={pressure_change:+.1f}hPa)"
-        )
         
         return round(future_humidity, 1)
         
@@ -520,10 +514,6 @@ def calculate_apparent_temperature(
             at = temperature - 0.70 * ws + (0.70 * q / (ws + 10.0) if q > 0 else 0.0)
 
         result = round(at, 1)
-        _LOGGER.debug(
-            "ApparentTemp: T=%.1f°C RH=%s ws=%.1f m/s Q=%.0f W/m² → AT=%.1f°C",
-            temperature, humidity, ws, q, result,
-        )
         return result
     except (ValueError, ZeroDivisionError, OverflowError) as e:
         _LOGGER.debug("ApparentTemp: Calculation failed - %s, returning temperature", e)

@@ -49,10 +49,6 @@ def calculate_negretti_zambra_forecast(
     Returns:
         [forecast_text, forecast_number, letter_code]
     """
-    _LOGGER.debug(
-        f"Negretti: Input - p0={p0:.1f} hPa, pressure_change={pressure_change:.2f} hPa, "
-        f"wind_data={wind_data}, elevation={elevation}m, hemisphere={hemisphere}"
-    )
 
     # Configuration - convert hemisphere string to numeric (1=North, 0=South)
     hemisphere_numeric = 1 if hemisphere == "north" else 0
@@ -82,10 +78,6 @@ def calculate_negretti_zambra_forecast(
     else:
         trend = 0
 
-    _LOGGER.debug(
-        f"Negretti: month={current_month}, is_summer={is_summer}, "
-        f"trend={'RISING' if trend == 1 else 'FALLING' if trend == -1 else 'STEADY'}"
-    )
 
     # Wind direction correction (% of the scale). Northern-hemisphere table;
     # in the southern hemisphere the directions are turned by 180° (S +6 % ...).
@@ -98,10 +90,6 @@ def calculate_negretti_zambra_forecast(
     if wind_speed_fak == 1:
         z_hp += _wind_correction_percent(direction) / 100 * bar_range
 
-    _LOGGER.debug(
-        f"Negretti: wind direction={wind_data[1]}° (table {direction}°), "
-        f"speed_fak={wind_speed_fak} → z_hp={z_hp:.1f} hPa"
-    )
 
     # Summer: rising pressure is more favourable, falling less (7 % of the scale)
     if is_summer:
@@ -122,9 +110,6 @@ def calculate_negretti_zambra_forecast(
         z_option = 21
         is_exceptional = True
 
-    _LOGGER.debug(
-        f"Negretti: z_hp after adjustments={z_hp:.1f} hPa → z_option={z_option}"
-    )
 
     if trend == 1:  # Rising
         forecast_idx = rise_opt[z_option]
@@ -133,10 +118,6 @@ def calculate_negretti_zambra_forecast(
     else:  # Steady
         forecast_idx = steady_opt[z_option]
 
-    _LOGGER.debug(
-        f"Negretti: forecast_idx={forecast_idx}, is_exceptional={is_exceptional}, "
-        f"z_option={z_option}"
-    )
 
     # Build forecast text using unified system
     # ✅ USE UNIFIED SYSTEM: Get text from forecast_mapping
@@ -174,10 +155,6 @@ def calculate_negretti_zambra_forecast(
     # Solution: Generate letter based on forecast severity (A=best, Z=worst)
     letter_code = _generate_negretti_letter(forecast_idx)
 
-    _LOGGER.debug(
-        f"Negretti: RESULT - forecast_code={forecast_idx}, "
-        f"letter={letter_code} (Negretti system), text='{forecast_text}'"
-    )
 
     # Return [text, code, letter] - forecast_calculator expects 3 items
     return [forecast_text, forecast_idx, letter_code]
@@ -236,7 +213,6 @@ def _generate_negretti_letter(forecast_idx: int) -> str:
     forecast_idx = max(0, min(25, forecast_idx))
     result = mapping.get(forecast_idx, "A")
     
-    _LOGGER.debug(f"Negretti letter: forecast_idx={forecast_idx} → '{result}'")
     return result
 
 
@@ -256,10 +232,8 @@ def _map_zambretti_to_letter(z: int) -> str:
     """
     # Defensive clamping - should already be done by caller, but extra safety
     if z < 1:
-        _LOGGER.debug(f"Negretti: z={z} < 1, clamping to 1 for letter mapping")
         z = 1
     elif z > 33:
-        _LOGGER.debug(f"Negretti: z={z} > 33, clamping to 33 for letter mapping")
         z = 33
 
     mapping = {
@@ -292,10 +266,5 @@ def _map_zambretti_to_letter(z: int) -> str:
         31: "Y",  # Stormy, possibly improving
         32: "Z", 33: "Z",  # Stormy, much rain (extreme recovery)
     }
-    result = mapping.get(z, "A")
-    if z not in mapping:
-        _LOGGER.debug(f"Negretti: Using default letter 'A' for z={z}")
-    else:
-        _LOGGER.debug(f"Negretti: Mapped z={z} → letter '{result}'")
-    return result
+    return mapping.get(z, "A")
 

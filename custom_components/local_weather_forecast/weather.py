@@ -544,9 +544,6 @@ class LocalWeatherForecastWeather(WeatherEntity):
                     unit = state.attributes.get("unit_of_measurement")
                     if unit:
                         value = UnitConverter.convert_sensor_value(value, "wind_speed", unit)
-                        _LOGGER.debug(
-                            f"Weather: Wind gust converted: {value} {unit} → {value:.2f} m/s"
-                        )
                     return self._validate_sensor_value(value, "wind_speed", wind_gust_sensor)
                 except (ValueError, TypeError):
                     pass
@@ -950,10 +947,6 @@ class LocalWeatherForecastWeather(WeatherEntity):
                     device_class = attrs.get("device_class", "")
                     unit = attrs.get("unit_of_measurement", "")
 
-                    _LOGGER.debug(
-                        f"Weather: Rain sensor: entity={rain_rate_sensor_id}, "
-                        f"device_class={device_class}, unit={unit}, value={current_rain}"
-                    )
 
                     # precipitation_intensity (mm/h or in/h) — full support: rainy + pouring
                     # everything else (mm/in accumulation, unknown) — basic: rainy only
@@ -1682,7 +1675,6 @@ class LocalWeatherForecastWeather(WeatherEntity):
             if sun_entity:
                 # sun.sun state is "above_horizon" or "below_horizon"
                 is_night = sun_entity.state == "below_horizon"
-                _LOGGER.debug(f"Weather: Night check from sun.sun entity: {is_night} (state={sun_entity.state})")
                 return is_night
             else:
                 # Fallback to simple time check if sun entity not available

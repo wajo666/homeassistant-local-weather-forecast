@@ -474,14 +474,7 @@ class LocalWeatherForecastEntity(RestoreEntity, SensorEntity):
             The converted value, or None if it fails quality control.
         """
         if sensor_type and unit:
-            converted_value = UnitConverter.convert_sensor_value(value, sensor_type, unit)
-            if converted_value != value:
-                _LOGGER.debug(
-                    "Converted %s: %s %s → %.2f %s",
-                    sensor_id, value, unit, converted_value,
-                    UnitConverter.REQUIRED_UNITS.get(sensor_type, ""),
-                )
-            value = converted_value
+            value = UnitConverter.convert_sensor_value(value, sensor_type, unit)
 
         # QC validation: reject NaN/Inf and out-of-range values
         if math.isnan(value) or math.isinf(value):
@@ -1651,7 +1644,6 @@ class LocalForecastZambrettiDetailSensor(LocalWeatherForecastEntity):
                 # Only update if pressure sensor was updated more recently
                 if self._last_update_time is None or pressure_change_sensor.last_updated > self._last_update_time:
                     self._last_update_time = pressure_change_sensor.last_updated
-                    _LOGGER.debug(f"Zambretti: Synced reference time to {self._last_update_time}")
 
             # Check if sun is below horizon for icon selection
             sun_state = self.hass.states.get("sun.sun")
@@ -1951,7 +1943,6 @@ class LocalForecastNegZamDetailSensor(LocalWeatherForecastEntity):
                 # Only update if pressure sensor was updated more recently
                 if self._last_update_time is None or pressure_change_sensor.last_updated > self._last_update_time:
                     self._last_update_time = pressure_change_sensor.last_updated
-                    _LOGGER.debug(f"Negretti: Synced reference time to {self._last_update_time}")
 
             # Check if sun is below horizon for icon selection
             sun_state = self.hass.states.get("sun.sun")

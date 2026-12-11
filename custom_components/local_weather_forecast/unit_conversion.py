@@ -59,7 +59,6 @@ class UnitConverter:
             
             # Use Home Assistant's official PressureConverter for better precision
             result = PressureConverter.convert(value, normalized_unit, UnitOfPressure.HPA)
-            _LOGGER.debug(f"Pressure conversion: {value} {from_unit} → {result:.2f} hPa")
             return result
         except Exception as e:
             _LOGGER.debug(f"Pressure conversion error for {value} {from_unit}: {e}, assuming hPa")
@@ -89,7 +88,6 @@ class UnitConverter:
             
             # Use Home Assistant's official TemperatureConverter for consistency
             result = TemperatureConverter.convert(value, normalized_unit, UnitOfTemperature.CELSIUS)
-            _LOGGER.debug(f"Temperature conversion: {value} {from_unit} → {result:.2f} °C")
             return result
         except Exception as e:
             _LOGGER.debug(f"Temperature conversion error for {value} {from_unit}: {e}, assuming °C")
@@ -122,7 +120,6 @@ class UnitConverter:
             
             # Use Home Assistant's official SpeedConverter for consistency
             result = SpeedConverter.convert(value, normalized_unit, UnitOfSpeed.METERS_PER_SECOND)
-            _LOGGER.debug(f"Wind speed conversion: {value} {from_unit} → {result:.2f} m/s")
             return result
         except Exception as e:
             _LOGGER.debug(f"Wind speed conversion error for {value} {from_unit}: {e}, assuming m/s")
@@ -155,9 +152,6 @@ class UnitConverter:
             
             # Use Home Assistant's official DistanceConverter
             result = DistanceConverter.convert(value, normalized_unit, UnitOfLength.MILLIMETERS)
-            
-            target_unit = "mm/h" if is_rate else "mm"
-            _LOGGER.debug(f"Precipitation conversion: {value} {from_unit} → {result:.2f} {target_unit}")
             return result
         except Exception as e:
             _LOGGER.debug(f"Precipitation conversion error for {value} {from_unit}: {e}, assuming mm")
@@ -179,7 +173,6 @@ class UnitConverter:
             Solar radiation in W/m²
         """
         if from_unit in ("W/m²", "W/m2", "watt/m²"):
-            _LOGGER.debug(f"Solar radiation conversion: {value} {from_unit} (no conversion needed)")
             return value
 
         result = value
@@ -188,7 +181,6 @@ class UnitConverter:
             # For direct sunlight: 1 lux ≈ 0.0079 W/m²
             # This is an approximation as the exact conversion depends on light spectrum
             result = value * 0.0079
-            _LOGGER.debug(f"Solar radiation conversion: {value} {from_unit} → {result:.2f} W/m²")
         else:
             _LOGGER.debug(f"Unknown solar radiation unit: {from_unit}, assuming W/m²")
             return value
@@ -229,10 +221,8 @@ class UnitConverter:
             Converted value in required unit
         """
         if from_unit is None:
-            _LOGGER.debug(f"Converting {sensor_type}: {value} (no unit specified, assuming correct unit)")
             return value
 
-        _LOGGER.debug(f"Converting {sensor_type}: {value} {from_unit} to {cls.REQUIRED_UNITS.get(sensor_type)}")
 
         if sensor_type == "pressure":
             return cls.convert_pressure(value, from_unit)
@@ -281,10 +271,6 @@ class UnitConverter:
 
             converted = cls.convert_sensor_value(value, sensor_type, unit)
 
-            _LOGGER.debug(
-                f"Converted {entity_id}: {value} {unit} → {converted:.2f} "
-                f"{cls.REQUIRED_UNITS.get(sensor_type)}"
-            )
 
             return (converted, unit)
 
