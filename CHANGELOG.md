@@ -7,6 +7,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
+## [3.2.1] - 2026-12-11
+
+### Fixed
+- **Entity IDs of new sensors** — since Home Assistant 2026.12 a new entity with a device gets the device name in front of its ID, so a new install (and the new Sager detail sensor) got `sensor.local_weather_forecast_local_forecast_...` instead of the documented `sensor.local_forecast_...`. Sensors now suggest `sensor.<unique_id>`; already registered entities keep their IDs
+
+
 ## [3.2.0] - 2026-12-11
 
 ### Added

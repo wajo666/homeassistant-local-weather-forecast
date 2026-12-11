@@ -209,6 +209,12 @@ async def async_setup_entry(
         if entity_id := registry.async_get_entity_id("sensor", DOMAIN, "local_forecast_sager_detail"):
             registry.async_remove(entity_id)
 
+    # Suggest sensor.<unique_id>: since HA 2026.12 a new entity with a device
+    # otherwise gets the device name in front (sensor.local_weather_forecast_...).
+    # Already registered entities keep their entity ID.
+    for entity in entities:
+        entity.entity_id = f"sensor.{entity.unique_id}"
+
     async_add_entities(entities, False)
 
 
