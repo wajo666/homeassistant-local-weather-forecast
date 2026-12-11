@@ -20,7 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Hourly forecast length** — Enhanced showed 24 hours, the other models 25; all show 24
 - **Coordinate fallbacks** pointed to one real station; without any location a neutral 45° N / 0° E is used
 
-Checked on one year of hourly station history (3000 forecast runs): the mean absolute temperature error of the next 24 hours fell by about a tenth (Sager about a seventh), and hour-to-hour jumps above 2.5 °C became rare.
+All temperature changes were checked against one year of hourly station history (forecast vs. measured, all models) and a world-wide set of locations (both hemispheres, polar day and night).
 
 
 ## [3.3.0] - 2026-12-11
