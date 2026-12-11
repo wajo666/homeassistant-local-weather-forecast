@@ -453,12 +453,13 @@ rules do not.
   365 days of Home Assistant's long-term statistics (`analog_history_import`).
   This works for sensors with a `state_class`. Wind direction is not imported
   (hourly means of an angle are meaningless), it is collected live.
-- **Starts after:** 30 days of log for the current season. Until then
-  `analog_status` is `collecting`.
+- **Starts after:** 30 days in the log, and at least 30 past hours within
+  ±45 days of today's date. Until then `analog_status` is `collecting`.
 - **When it changes the forecast:** every analog prediction is checked like
   the main forecast. The analog gets 50 % weight in the next 24 hours only
   after 100 checked hours *and* a smaller error than the current forecast
-  for the same hours (temperature: mean absolute error, rain: Brier score).
+  for the same hours (temperature: mean absolute error, rain: Brier score;
+  all forecasts made for one hour count as one checked hour).
   Temperature and rain are judged separately. Until then it only learns.
 - **Off:** `enable_analog` in **Configure**. Needs the weather entity.
 
@@ -466,7 +467,7 @@ rules do not.
 |-----------|---------|
 | `analog_status` | `ok` (analogs found), `collecting` (log too short), `disabled` |
 | `analog_days` | Days in the station log |
-| `analog_verification_samples` | Checked analog temperature predictions |
+| `analog_verification_samples` | Checked hours of the analog temperature forecast |
 | `analog_rain_weight` / `analog_temperature_weight` | Current weight of the analog in the forecast (0 or 0.5) |
 
 ### 🎯 Rain Probability MOS
@@ -481,11 +482,12 @@ simply left out.
 MOS replaces the 10 % band calibration above only after 200 checked hours in
 that lead time *and* a smaller Brier score than the band calibration over the
 last ~500 hours. Otherwise the band calibration stays. Without a rain sensor
-nothing changes. Off: `enable_rain_mos` in **Configure**.
+nothing changes. MOS works in the weather entity's forecast, so it needs the
+weather entity. Off: `enable_rain_mos` in **Configure**.
 
 | Attribute (weather entity) | Meaning |
 |-----------|---------|
-| `rain_mos_samples` | Hours MOS has learned from |
+| `rain_mos_samples` | Checked hours MOS has learned from |
 | `rain_mos_brier` | Brier score of MOS (lower is better) |
 | `rain_mos_active` | `true` when MOS gives the shown probability (in at least one lead time) |
 
@@ -546,7 +548,7 @@ Go to **Settings** → **Integrations** → **Local Weather Forecast** → **Con
 - Sager Weathercaster on/off (`enable_sager`, default on; needs a wind direction sensor)
 - Analog forecast on/off (`enable_analog`, default on; needs the weather entity)
 - History import for the analog forecast (`analog_history_import`, default on; runs once while the log is empty)
-- Rain probability MOS on/off (`enable_rain_mos`, default on; needs a rain sensor)
+- Rain probability MOS on/off (`enable_rain_mos`, default on; needs a rain sensor and the weather entity)
 
 | Forecast model | Uses |
 |----------------|------|

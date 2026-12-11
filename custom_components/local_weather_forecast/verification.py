@@ -62,13 +62,13 @@ PRESSURE_SHRINK = 20
 PRESSURE_MAX_N = 500
 
 # Analog forecast: verified pairs (analog vs. current calculation, same hours)
-ANALOG_MIN_SAMPLES = 100  # before the analog may change the forecast
+ANALOG_MIN_SAMPLES = 100  # checked hours before the analog may change the forecast
 ANALOG_WEIGHT = 0.5       # share of the analog when it has the smaller error
-ANALOG_MAX_N = 2000       # older samples fade out (sums halved)
+ANALOG_MAX_N = 2000       # hours; older hours fade out (sums halved)
 ANALOG_MAX_LEAD = 24
 
 # MOS for the precipitation probability (online logistic regression)
-MOS_MIN_SAMPLES = 200     # verified hours per lead bucket before MOS may be used
+MOS_MIN_SAMPLES = 200     # checked hours per lead bucket before MOS may be used
 MOS_STEP = 0.02           # SGD learning rate
 MOS_L2 = 1e-3             # pull towards the starting weights (= raw probability)
 MOS_BRIER_WINDOW = 500    # Brier scores are moving averages over ~this many hours
@@ -324,13 +324,18 @@ class ForecastVerifier:
             return 0
         outcome = 1.0 if rained else 0.0
         # MOS first: its baseline is the band calibration before this hour
+        mos_hour: dict[str, tuple[int, list]] = {}
         for entry in entries:
             if len(entry) > 3 and isinstance(entry[3], list) and len(entry[3]) == len(MOS_START):
                 lead, raw = int(entry[0]), float(entry[1])
-                self.learn_rain_mos(
-                    lead, entry[3], bool(rained),
-                    baseline_prob=self.rain_probability(model, lead, raw), model=model,
+                bucket = lead_bucket(lead)
+                if bucket is None:
+                    continue
+                mos_hour.setdefault(bucket, (lead, []))[1].append(
+                    (entry[3], self.rain_probability(model, lead, raw))
                 )
+        for lead, samples in mos_hour.values():
+            self._learn_rain_mos_hour(lead, samples, bool(rained), model)
         stats: dict[str, dict] = m["rain"]
         total = stats.setdefault("_all", {"n": 0, "brier": 0.0, "brier_raw": 0.0})
         for entry in entries:
@@ -465,27 +470,47 @@ class ForecastVerifier:
         baseline_prob: float | None = None,
         model: str = MOS_DEFAULT_MODEL,
     ) -> None:
-        """One SGD step of the rain MOS, and its Brier score against the baseline.
+        """Learn one checked hour with a single forecast (see _learn_rain_mos_hour)."""
+        self._learn_rain_mos_hour(lead, [(features, baseline_prob)], rained, model)
 
-        baseline_prob (%): the band-calibrated probability of the same hour,
-        which MOS has to beat before it is used.
+    def _learn_rain_mos_hour(
+        self,
+        lead: int,
+        samples: list[tuple[list[float], float | None]],
+        rained: bool,
+        model: str = MOS_DEFAULT_MODEL,
+    ) -> None:
+        """One checked hour of the rain MOS for one lead bucket.
+
+        Every forecast made for the hour is one SGD step; the Brier scores of
+        MOS and of the baseline (band-calibrated probability of the same
+        forecast, %) are averaged over the hour and enter the moving averages
+        once, so the counts and the averaging window are in hours.
         """
         stat = self._mos_bucket(model, lead, create=True)
-        if stat is None or len(features) != len(MOS_START):
+        samples = [(f, b) for f, b in samples if len(f) == len(MOS_START)]
+        if stat is None or not samples:
             return
         outcome = 1.0 if rained else 0.0
-        p = self._mos_predict(stat["w"], features)
-        base = (baseline_prob if baseline_prob is not None else 100.0 / (1.0 + math.exp(-features[1]))) / 100.0
+        brier_mos = brier_base = 0.0
+        for features, baseline_prob in samples:
+            p = self._mos_predict(stat["w"], features)
+            base = (
+                baseline_prob if baseline_prob is not None
+                else 100.0 / (1.0 + math.exp(-features[1]))
+            ) / 100.0
+            brier_mos += (p - outcome) ** 2
+            brier_base += (base - outcome) ** 2
+            error = p - outcome
+            stat["w"] = [
+                w - MOS_STEP * (error * x + MOS_L2 * (w - w0))
+                for w, x, w0 in zip(stat["w"], features, MOS_START)
+            ]
         n = stat["n"]
         alpha = max(1.0 / (n + 1), 1.0 / MOS_BRIER_WINDOW)
-        stat["brier_mos"] = round(stat["brier_mos"] + alpha * ((p - outcome) ** 2 - stat["brier_mos"]), 5)
-        stat["brier_base"] = round(stat["brier_base"] + alpha * ((base - outcome) ** 2 - stat["brier_base"]), 5)
+        stat["brier_mos"] += alpha * (brier_mos / len(samples) - stat["brier_mos"])
+        stat["brier_base"] += alpha * (brier_base / len(samples) - stat["brier_base"])
         stat["n"] = n + 1
-        error = p - outcome
-        stat["w"] = [
-            round(w - MOS_STEP * (error * x + MOS_L2 * (w - w0)), 5)
-            for w, x, w0 in zip(stat["w"], features, MOS_START)
-        ]
         self._save()
 
     def rain_mos_probability(
@@ -505,10 +530,11 @@ class ForecastVerifier:
     def rain_mos_summary(self, model: str) -> dict[str, Any]:
         """Hours learned, sample-weighted Brier score, and whether MOS is used."""
         buckets = self._model(model)["mos"].values()
-        n = sum(b["n"] for b in buckets)
-        if not n:
+        total = sum(b["n"] for b in buckets)
+        if not total:
             return {"samples": 0, "brier": None, "active": False}
-        brier = sum(b["brier_mos"] * b["n"] for b in buckets) / n
+        brier = sum(b["brier_mos"] * b["n"] for b in buckets) / total
+        n = max(b["n"] for b in buckets)  # checked hours (each hour feeds every lead bucket)
         active = any(
             b["n"] >= MOS_MIN_SAMPLES and b["brier_mos"] < b["brier_base"] for b in buckets
         )
@@ -543,28 +569,44 @@ class ForecastVerifier:
         return True
 
     def learn_analog_temp(self, analog_temp: float, model_temp: float, actual: float) -> None:
+        """One checked hour with a single analog/model temperature pair."""
+        self._learn_analog_temp_hour(abs(actual - analog_temp), abs(actual - model_temp))
+
+    def _learn_analog_temp_hour(self, err_analog: float, err_model: float) -> None:
+        """Mean absolute errors of one checked hour (counts are hours)."""
         stat = self._analog()["temp"]
         stat["n"] += 1
-        stat["err_analog"] += abs(actual - analog_temp)
-        stat["err_model"] += abs(actual - model_temp)
+        stat["err_analog"] += err_analog
+        stat["err_model"] += err_model
         if stat["n"] > ANALOG_MAX_N:
             for k in ("n", "err_analog", "err_model"):
                 stat[k] /= 2
 
     def learn_analog_rain(self, analog_prob: float, model_prob: float, rained: bool) -> None:
-        stat = self._analog()["rain"]
+        """One checked hour with a single analog/model rain chance pair."""
         outcome = 1.0 if rained else 0.0
+        self._learn_analog_rain_hour(
+            (analog_prob / 100 - outcome) ** 2, (model_prob / 100 - outcome) ** 2
+        )
+
+    def _learn_analog_rain_hour(self, brier_analog: float, brier_model: float) -> None:
+        stat = self._analog()["rain"]
         stat["n"] += 1
-        stat["brier_analog"] += (analog_prob / 100 - outcome) ** 2
-        stat["brier_model"] += (model_prob / 100 - outcome) ** 2
+        stat["brier_analog"] += brier_analog
+        stat["brier_model"] += brier_model
         if stat["n"] > ANALOG_MAX_N:
             for k in ("n", "brier_analog", "brier_model"):
                 stat[k] /= 2
 
     def verify_analog(self, measured_temp: float, now: datetime | None = None) -> int:
-        """Compare analog and model temperatures for this hour with the measurement."""
+        """Compare analog and model temperatures for this hour with the measurement.
+
+        All pairs made for the hour count as one checked hour (their mean
+        errors). Returns the number of pairs checked.
+        """
         now = dt_util.as_utc(now or dt_util.utcnow())
         pending = self._analog()["pending"]
+        err_analog = err_model = 0.0
         verified = 0
         for key in list(pending):
             try:
@@ -583,10 +625,12 @@ class ForecastVerifier:
                 model_t, analog_t = entry[1], entry[2]
                 if model_t is None or analog_t is None or len(entry) > 5:
                     continue
-                self.learn_analog_temp(float(analog_t), float(model_t), float(measured_temp))
+                err_analog += abs(float(measured_temp) - float(analog_t))
+                err_model += abs(float(measured_temp) - float(model_t))
                 entry.append("t")  # temperature verified
                 verified += 1
         if verified:
+            self._learn_analog_temp_hour(err_analog / verified, err_model / verified)
             self._save()
         return verified
 
@@ -598,13 +642,18 @@ class ForecastVerifier:
             if entries:
                 self._save()
             return 0
+        outcome = 1.0 if rained else 0.0
+        brier_analog = brier_model = 0.0
         verified = 0
         for entry in entries:
             model_p, analog_p = entry[3], entry[4]
             if model_p is None or analog_p is None:
                 continue
-            self.learn_analog_rain(float(analog_p), float(model_p), rained)
+            brier_analog += (float(analog_p) / 100 - outcome) ** 2
+            brier_model += (float(model_p) / 100 - outcome) ** 2
             verified += 1
+        if verified:
+            self._learn_analog_rain_hour(brier_analog / verified, brier_model / verified)
         if entries:
             self._save()
         return verified

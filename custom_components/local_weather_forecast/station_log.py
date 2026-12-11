@@ -21,8 +21,7 @@ from homeassistant.components.recorder.statistics import statistics_during_perio
 from homeassistant.helpers.storage import Store
 
 from .calculations import calculate_sea_level_pressure
-from .const import DOMAIN, PRESSURE_TYPE_RELATIVE
-from .unit_conversion import UnitConverter
+from .const import DOMAIN, PRESSURE_TYPE_RELATIVE, SENSOR_QC_LIMITS
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -31,6 +30,8 @@ STORAGE_VERSION = 1
 MAX_RECORDS = 17520
 # Store writes are delayed and merged (seconds)
 SAVE_DELAY = 300
+# Units the recorder converts the statistics to (its unit classes)
+IMPORT_UNITS = {"pressure": "hPa", "temperature": "°C", "speed": "m/s"}
 # Unheated rain gauges miss snow: colder hours are not judged (°C)
 RAIN_JUDGE_MIN_TEMP = 2.0
 
@@ -57,7 +58,8 @@ def _record_from_list(row: Any) -> HourRecord | None:
         return None
     try:
         t = str(row[0])
-        datetime.fromisoformat(t)
+        if datetime.fromisoformat(t).tzinfo is None:
+            return None  # all records are UTC; a naive time cannot be compared
         values = [None if v is None else float(v) for v in row[1:]]
     except (TypeError, ValueError):
         return None
@@ -116,6 +118,23 @@ class StationLog:
             self._index = {r.t: i for i, r in enumerate(self._records)}
         return True
 
+    def _add_many(self, records: list[HourRecord]) -> int:
+        """Add many records with one sort and one index rebuild."""
+        new = []
+        seen = set(self._index)
+        for rec in records:
+            if rec.t not in seen:
+                seen.add(rec.t)
+                new.append(rec)
+        if not new:
+            return 0
+        self._records.extend(new)
+        self._records.sort(key=lambda r: r.t)
+        if len(self._records) > MAX_RECORDS:
+            del self._records[: len(self._records) - MAX_RECORDS]
+        self._index = {r.t: i for i, r in enumerate(self._records)}
+        return len(new)
+
     def record(self, rec: HourRecord) -> bool:
         """Store one hour (each hour only once). Returns True if stored."""
         if not self._add(rec):
@@ -161,26 +180,25 @@ class StationLog:
             if sid and key in ("pressure", "temperature", "humidity", "wind_speed", "rain_rate")
         }
         try:
+            # The recorder converts from the unit in its own metadata, so the
+            # source sensors need not have a state yet (start-up) and a
+            # display unit changed later does not matter
             stats = await get_instance(hass).async_add_executor_job(
                 statistics_during_period,
-                hass, now - timedelta(days=days), now, set(ids.values()), "hour", None,
-                {"mean", "max"},
+                hass, now - timedelta(days=days), now, set(ids.values()), "hour",
+                IMPORT_UNITS, {"mean", "max"},
             )
         except Exception as err:  # noqa: BLE001 - recorder missing or not ready
             _LOGGER.debug("Station log import skipped: %s", err)
             return 0
         stats = stats or {}
 
-        def _unit(sid: str) -> str | None:
-            state = hass.states.get(sid)
-            return state.attributes.get("unit_of_measurement") if state is not None else None
-
         def _series(key: str, kind: str | None, field: str = "mean") -> dict[str, float]:
             sid = ids.get(key)
             rows = stats.get(sid, []) if sid else []
             if sid and not rows:
                 _LOGGER.debug("Station log import: no statistics for %s", sid)
-            unit = _unit(sid) if sid and kind else None
+            limits = SENSOR_QC_LIMITS.get(kind) if kind and kind != "pressure" else None
             out: dict[str, float] = {}
             for row in rows:
                 value = row.get(field)
@@ -193,25 +211,27 @@ class StationLog:
                     start_dt = datetime.fromtimestamp(float(start), timezone.utc)
                 end = (start_dt + timedelta(hours=1)).isoformat()
                 value = float(value)
-                if kind and unit:
-                    value = UnitConverter.convert_sensor_value(value, kind, unit)
+                if limits is not None and not limits[0] <= value <= limits[1]:
+                    continue  # not convertible to the expected unit, or a bad reading
                 out[end] = value
             return out
 
         pressure = _series("pressure", "pressure")
         temperature = _series("temperature", "temperature")
-        humidity = _series("humidity", None)
+        humidity = _series("humidity", "humidity")
         wind_speed = _series("wind_speed", "wind_speed")
         rain_max = _series("rain_rate", None, field="max")
         has_rain = bool(ids.get("rain_rate")) and bool(rain_max)
 
         sea_level: dict[str, float] = {}
+        p_min, p_max = SENSOR_QC_LIMITS["pressure"]
         for t, p in pressure.items():
             if pressure_type != PRESSURE_TYPE_RELATIVE and elevation:
                 p = calculate_sea_level_pressure(p, temperature.get(t, 15.0), elevation)
-            sea_level[t] = round(p, 2)
+            if p_min <= p <= p_max:
+                sea_level[t] = round(p, 2)
 
-        imported = 0
+        rows: list[HourRecord] = []
         for t in sorted(sea_level):
             p = sea_level[t]
             before = (datetime.fromisoformat(t) - timedelta(hours=3)).isoformat()
@@ -220,15 +240,14 @@ class StationLog:
             rain = None
             if has_rain and t in rain_max and (temp is None or temp > RAIN_JUDGE_MIN_TEMP):
                 rain = 1.0 if rain_max[t] > 0 else 0.0
-            rec = HourRecord(
+            rows.append(HourRecord(
                 t=t, p=p, dp3=dp3,
                 temp=None if temp is None else round(temp, 2),
                 rh=None if humidity.get(t) is None else round(humidity[t], 1),
                 ws=None if wind_speed.get(t) is None else round(wind_speed[t], 2),
                 rain_mm=rain,
-            )
-            if self._add(rec):
-                imported += 1
+            ))
+        imported = self._add_many(rows)
         if imported:
             self._save()
         _LOGGER.debug("Station log: %d hours imported from recorder statistics", imported)

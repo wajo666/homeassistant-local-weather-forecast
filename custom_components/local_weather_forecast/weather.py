@@ -48,6 +48,7 @@ from homeassistant.const import (
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.entity import DeviceInfo
+from homeassistant.helpers.start import async_at_started
 from homeassistant.helpers.event import (
     async_call_later,
     async_track_time_change,
@@ -331,12 +332,19 @@ class LocalWeatherForecastWeather(WeatherEntity):
         if self._analog_enabled():
             self._station_log = StationLog(self.hass, self._entry.entry_id)
             await self._station_log.async_load()
-            if not self._station_log.records() and self._get_config_default(
+            import_history = not self._station_log.records() and self._get_config_default(
                 CONF_ANALOG_HISTORY_IMPORT, DEFAULT_ANALOG_HISTORY_IMPORT
-            ):
-                self._entry.async_create_background_task(
-                    self.hass, self._async_import_station_history(), "lwf_station_log_import"
-                )
+            )
+
+            async def _analog_at_started(_hass) -> None:
+                # After start-up: all source sensors have their states
+                if import_history:
+                    self._entry.async_create_background_task(
+                        self.hass, self._async_import_station_history(), "lwf_station_log_import"
+                    )
+                await self._async_initial_analog(dt_util.utcnow())
+
+            self.async_on_remove(async_at_started(self.hass, _analog_at_started))
         self.async_on_remove(
             async_track_time_change(
                 self.hass, self._async_hourly_verification, minute=2, second=0
@@ -2272,6 +2280,19 @@ class LocalWeatherForecastWeather(WeatherEntity):
             self._verifier.verify_analog_rain(previous, self._hour_wet(previous))
         self._analog = await self.hass.async_add_executor_job(find_analogs, log.records(), rec)
 
+    async def _async_initial_analog(self, now: datetime) -> None:
+        """Analogs for the current values right after start (not logged)."""
+        log = self._station_log
+        if log is None:
+            return
+        try:
+            rec = self._station_hour_record(now)
+            if rec is not None:
+                self._analog = await self.hass.async_add_executor_job(find_analogs, log.records(), rec)
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.debug("Analog forecast not ready at start: %s", err)
+            self._analog = None
+
     async def _async_import_station_history(self) -> None:
         """Fill the empty station log from the recorder's long-term statistics."""
         log = self._station_log
@@ -2294,6 +2315,7 @@ class LocalWeatherForecastWeather(WeatherEntity):
             elevation=float(elevation),
         )
         _LOGGER.info("Station log: %d hours imported from recorder statistics (%d days)", n, log.days())
+        await self._async_initial_analog(dt_util.utcnow())
 
     def _analog_attributes(self) -> dict[str, Any]:
         log = self._station_log
@@ -2417,7 +2439,11 @@ class LocalWeatherForecastWeather(WeatherEntity):
             n = self._verifier.verify(model, measured)
             if n:
                 _LOGGER.debug("Forecast verification: %s predictions checked (T=%.1f °C)", n, measured)
-        await self._async_update_analog(now, measured)
+        try:
+            await self._async_update_analog(now, measured)
+        except Exception as err:  # noqa: BLE001 - optional model must not stop learning
+            _LOGGER.warning("Analog forecast skipped this hour: %s", err)
+            self._analog = None
         forecasts, hourly_gen = self._generate_hourly_with_generator(24)
         if forecasts:
             self._verifier.record(model, forecasts, mos_inputs=self._mos_inputs())
