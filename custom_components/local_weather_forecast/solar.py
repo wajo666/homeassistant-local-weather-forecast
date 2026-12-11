@@ -15,8 +15,13 @@ in soil and air temperature. Agricultural Meteorology 23, 205-216.
 """
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 import math
+
+# Used only when no station location is known at all (no HA config): a
+# neutral mid-latitude point on the prime meridian, not any real station
+FALLBACK_LATITUDE = 45.0
+FALLBACK_LONGITUDE = 0.0
 
 # Parton-Logan night decay coefficient for screen-level air temperature
 NIGHT_DECAY_B = 2.2
@@ -78,6 +83,26 @@ def solar_elevation_deg(latitude: float, doy: int, solar_time: float) -> float:
     sin_elev = (math.sin(phi) * math.sin(delta)
                 + math.cos(phi) * math.cos(delta) * math.cos(hour_angle))
     return math.degrees(math.asin(max(-1.0, min(1.0, sin_elev))))
+
+
+# Sun centre this far below the horizon at sunrise/sunset (refraction and
+# solar radius), the same definition Home Assistant's sun.sun uses
+SUNRISE_ELEVATION_DEG = -0.833
+
+
+def sun_elevation_at(when: datetime, latitude: float, longitude: float) -> float:
+    """Solar elevation (degrees) at an instant; naive times are taken as UTC."""
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    utc = when.astimezone(timezone.utc)
+    doy = day_of_year(utc)
+    utc_hour = utc.hour + utc.minute / 60.0 + utc.second / 3600.0
+    return solar_elevation_deg(latitude, doy, solar_hour(utc_hour, longitude, doy))
+
+
+def is_sun_up(when: datetime, latitude: float, longitude: float) -> bool:
+    """True when the sun is above the horizon at that instant (any place, polar too)."""
+    return sun_elevation_at(when, latitude, longitude) > SUNRISE_ELEVATION_DEG
 
 
 def noon_elevation_deg(latitude: float, doy: int) -> float:

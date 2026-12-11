@@ -3,6 +3,13 @@ import pytest
 from custom_components.local_weather_forecast.combined_model import (
     calculate_weather_aware_temperature,
 )
+from functools import partial
+
+# These cycles were written for a Central European station (48.72 N, 21.25 E):
+# the hours in the assertions are UTC for that longitude
+calculate_weather_aware_temperature = partial(
+    calculate_weather_aware_temperature, latitude=48.72, longitude=21.25
+)
 
 
 def test_temperature_decreases_after_3pm():

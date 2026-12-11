@@ -25,6 +25,7 @@ from .const import (
     PRESSURE_TREND_FALLING,
     PRESSURE_TREND_RISING,
 )
+from . import solar
 from .zambretti import calculate_zambretti_forecast, zambretti_wind_factors
 from .combined_model import BAROMETRIC_LEAD_HOURS
 from .sager import SAGER_MAX_LEAD_HOURS
@@ -271,8 +272,8 @@ class TemperatureModel:
             self.latitude = hass.config.latitude
             self.longitude = hass.config.longitude
         else:
-            self.latitude = 48.72
-            self.longitude = 21.25
+            self.latitude = solar.FALLBACK_LATITUDE
+            self.longitude = solar.FALLBACK_LONGITUDE
 
         if elevation is not None:
             self.elevation = float(elevation)
@@ -343,72 +344,6 @@ class ZambrettiForecaster:
         # Result is [forecast_text, forecast_number, letter_code]
         # Convert to typed tuple
         return (str(result[0]), int(result[1]), str(result[2]))
-
-    def _is_night(self, check_time: datetime) -> bool:
-        """Check if it's night time based on sun position.
-
-        Args:
-            check_time: Time to check
-
-        Returns:
-            True if sun is below horizon
-        """
-        # For daily forecasts (around noon), always return False (daytime)
-        if check_time.hour >= 11 and check_time.hour <= 13:
-            return False
-
-        if self.hass is None:
-            # Fallback to simple time check if hass not available
-            return check_time.hour >= 19 or check_time.hour < 7
-
-        # Get sun entity
-        sun_entity = self.hass.states.get("sun.sun")
-
-        if not sun_entity:
-            # Fallback to simple time check if sun entity not available
-            return check_time.hour >= 19 or check_time.hour < 7
-
-        # For current time (within 1 minute), just check state
-        now = datetime.now(timezone.utc)
-
-        # Make check_time timezone aware first if needed
-        if check_time.tzinfo is None:
-            check_time = check_time.replace(tzinfo=timezone.utc)
-
-        time_diff = abs((check_time - now).total_seconds())
-
-        if time_diff < 60:
-            return sun_entity.state == "below_horizon"
-
-        # For future times, calculate sunrise/sunset for the specific forecast date
-        try:
-            from homeassistant.helpers.sun import get_astral_event_date
-            from homeassistant.const import SUN_EVENT_SUNRISE, SUN_EVENT_SUNSET
-
-            # Get sunrise/sunset for the specific forecast date
-            forecast_date = check_time.date()
-
-            sunrise = get_astral_event_date(self.hass, SUN_EVENT_SUNRISE, forecast_date)
-            sunset = get_astral_event_date(self.hass, SUN_EVENT_SUNSET, forecast_date)
-
-            if sunrise and sunset:
-                # Make check_time timezone-aware if it isn't already
-                if check_time.tzinfo is None:
-                    check_time = check_time.replace(tzinfo=timezone.utc)
-
-                # Check if time is before sunrise or after sunset
-                is_night = check_time < sunrise or check_time > sunset
-
-
-                return is_night
-
-        except (ImportError, ValueError, AttributeError) as err:
-            _LOGGER.debug(f"Could not calculate sun times, using fallback: {err}")
-
-        # Fallback: Night is between 19:00 and 07:00
-        hour = check_time.hour
-        return hour >= 19 or hour < 7
-
 
 
 class RainProbabilityCalculator:
@@ -504,12 +439,12 @@ class HourlyForecastGenerator:
         zambretti: ZambrettiForecaster,
         wind_direction: int = 0,
         wind_speed: float = 0.0,
-        latitude: float = 50.0,
+        latitude: float | None = None,
         current_rain_rate: float = 0.0,
         forecast_model: str = FORECAST_MODEL_ENHANCED,
         elevation: float = 0.0,
         current_condition: str | None = None,
-        longitude: float = 21.25
+        longitude: float | None = None
     ):
         """Initialize hourly forecast generator.
 
@@ -533,12 +468,17 @@ class HourlyForecastGenerator:
         self.zambretti = zambretti
         self.wind_direction = wind_direction
         self.wind_speed = wind_speed
-        self.latitude = latitude
+        config = getattr(hass, "config", None)
+        if latitude is None:
+            latitude = getattr(config, "latitude", None)
+        if longitude is None:
+            longitude = getattr(config, "longitude", None)
+        self.latitude = latitude if isinstance(latitude, (int, float)) else solar.FALLBACK_LATITUDE
         self.current_rain_rate = current_rain_rate
         self.forecast_model = forecast_model
         self.elevation = elevation
         self.current_condition = current_condition
-        self.longitude = longitude
+        self.longitude = longitude if isinstance(longitude, (int, float)) else solar.FALLBACK_LONGITUDE
         # Optional callable(lead_hours, target_datetime) -> °C added to forecasts
         self.temperature_correction = None
         # Sager Weathercaster code 0-25 of the current reading (None = no
@@ -877,7 +817,7 @@ class HourlyForecastGenerator:
                 forecast_code=forecast_num if forecast_num is not None else 13,  # Use selected forecast code
                 current_hour=now.hour,
                 latitude=self.latitude,
-                longitude=getattr(self.hass.config, 'longitude', 21.25) if self.hass and self.hass.config else 21.25,
+                longitude=self.longitude,
                 humidity=getattr(self.temperature_model, 'humidity', None),
                 cloud_cover=getattr(self.temperature_model, 'cloud_cover', None),
                 solar_radiation=self.zambretti.solar_radiation if hasattr(self.zambretti, 'solar_radiation') else None,
@@ -1025,70 +965,37 @@ class HourlyForecastGenerator:
         return forecasts
 
     def _is_night(self, check_time: datetime) -> bool:
-        """Check if it's night time based on sun position.
+        """True when the sun is below the horizon at check_time.
 
-        Args:
-            check_time: Time to check
-
-        Returns:
-            True if sun is below horizon
+        The current hour follows sun.sun; any other time is computed from the
+        sun position at the station (works in every time zone and in polar
+        day/night, unlike sunrise/sunset of a UTC calendar date).
         """
-        if self.hass is None:
-            # Fallback to simple time check if hass not available
-            return check_time.hour >= 19 or check_time.hour < 7
-
-        # Get sun entity
-        sun_entity = self.hass.states.get("sun.sun")
-
-        if not sun_entity:
-            # Fallback to simple time check if sun entity not available
-            _LOGGER.debug(f"Sun entity not available, using fallback time check for hour={check_time.hour}")
-            return check_time.hour >= 19 or check_time.hour < 7
-
-        # For current time (within 1 minute), just check state
-        now = datetime.now(timezone.utc)
-
-        # Make check_time timezone aware first if needed
         if check_time.tzinfo is None:
             check_time = check_time.replace(tzinfo=timezone.utc)
+        hass = self.hass
+        if hass is not None:
+            sun_entity = hass.states.get("sun.sun")
+            if sun_entity is not None and abs(
+                (check_time - datetime.now(timezone.utc)).total_seconds()
+            ) < 60:
+                return sun_entity.state == "below_horizon"
+        lat, lon = self._coordinates()
+        return not solar.is_sun_up(check_time, lat, lon)
 
-        time_diff = abs((check_time - now).total_seconds())
-
-        if time_diff < 60:
-            is_night = sun_entity.state == "below_horizon"
-            _LOGGER.debug(f"Current time check: is_night={is_night} (sun.sun state={sun_entity.state})")
-            return is_night
-
-        # For future times, calculate sunrise/sunset for the specific forecast date
+    def _coordinates(self) -> tuple[float, float]:
+        """Station latitude and longitude (generator, then HA config, then 0/0)."""
+        config = getattr(self.hass, "config", None)
+        lat = getattr(self, "latitude", None)
+        lon = getattr(self, "longitude", None)
+        if lat is None:
+            lat = getattr(config, "latitude", None)
+        if lon is None:
+            lon = getattr(config, "longitude", None)
         try:
-            from homeassistant.helpers.sun import get_astral_event_date
-            from homeassistant.const import SUN_EVENT_SUNRISE, SUN_EVENT_SUNSET
-
-            # Get sunrise/sunset for the specific forecast date
-            forecast_date = check_time.date()
-
-            sunrise = get_astral_event_date(self.hass, SUN_EVENT_SUNRISE, forecast_date)
-            sunset = get_astral_event_date(self.hass, SUN_EVENT_SUNSET, forecast_date)
-
-            if sunrise and sunset:
-                # Make check_time timezone-aware if it isn't already
-                if check_time.tzinfo is None:
-                    check_time = check_time.replace(tzinfo=timezone.utc)
-
-                # Check if time is before sunrise or after sunset
-                is_night = check_time < sunrise or check_time > sunset
-
-
-                return is_night
-
-        except (ImportError, ValueError, AttributeError) as err:
-            _LOGGER.debug(f"Could not calculate sun times, using fallback: {err}")
-
-        # Fallback: Night is between 19:00 and 07:00
-        hour = check_time.hour
-        is_night = hour >= 19 or hour < 7
-        _LOGGER.debug(f"Fallback time check: hour={hour} → is_night={is_night}")
-        return is_night
+            return float(lat), float(lon)
+        except (TypeError, ValueError):
+            return solar.FALLBACK_LATITUDE, solar.FALLBACK_LONGITUDE
 
     def _barometric_by_hour(
         self, hours_count: int, hemisphere: str, lang_index: int, current: tuple
@@ -1197,7 +1104,7 @@ class HourlyForecastGenerator:
             },
             "temperature_trend": self.temperature_model.change_rate_1h,  # Use change_rate_1h
             "latitude": self.latitude,  # NEW: For sun-based temperature model
-            "longitude": getattr(self.hass.config, 'longitude', 21.25) if self.hass and self.hass.config else 21.25,  # NEW
+            "longitude": self.longitude,  # NEW
             "solar_radiation": self.zambretti.solar_radiation if hasattr(self.zambretti, 'solar_radiation') else None,  # NEW
             "cloud_cover": getattr(self.temperature_model, 'cloud_cover', None),
         }
@@ -1439,7 +1346,7 @@ class DailyForecastGenerator:
         try:
             lat = float(latitude)
         except (TypeError, ValueError):
-            lat = 48.72
+            lat = solar.FALLBACK_LATITUDE
         doy = solar.day_of_year_for_month(month) if day_of_year is None else day_of_year
 
         amplitude = solar.typical_diurnal_range(lat, doy) * get_diurnal_amplitude_factor(

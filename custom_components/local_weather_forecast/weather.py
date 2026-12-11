@@ -56,6 +56,7 @@ from homeassistant.helpers.event import (
 )
 from homeassistant.util import dt as dt_util
 
+from . import solar
 from .calculations import (
     classify_precipitation_type,
     calculate_apparent_temperature,
@@ -1657,72 +1658,20 @@ class LocalWeatherForecastWeather(WeatherEntity):
         return condition
 
     def _is_night(self, check_time: datetime | None = None) -> bool:
-        """Check if it's night time based on sun position.
-
-        Args:
-            check_time: Time to check (defaults to now)
-
-        Returns:
-            True if sun is below horizon (night time)
-        """
+        """True when the sun is below the horizon (now: sun.sun; else sun position)."""
         import homeassistant.util.dt as dt_util
 
-        # Get sun entity state
-        sun_entity = self.hass.states.get("sun.sun")
-
         if check_time is None:
-            # Check current time
+            sun_entity = self.hass.states.get("sun.sun")
             if sun_entity:
-                # sun.sun state is "above_horizon" or "below_horizon"
-                is_night = sun_entity.state == "below_horizon"
-                return is_night
-            else:
-                # Fallback to simple time check if sun entity not available
-                current_hour = dt_util.now().hour
-                is_night = current_hour >= 19 or current_hour < 7
-                _LOGGER.debug(f"Weather: Night check from time: {is_night} (hour={current_hour})")
-                return is_night
-        else:
-            # For future times, compare with sunrise/sunset
-            if sun_entity:
-                next_sunrise = sun_entity.attributes.get("next_rising")
-                next_sunset = sun_entity.attributes.get("next_setting")
-
-                if next_sunrise and next_sunset:
-                    try:
-                        # Parse ISO format datetime strings with proper timezone handling
-                        sunrise_dt = dt_util.parse_datetime(next_sunrise)
-                        sunset_dt = dt_util.parse_datetime(next_sunset)
-
-                        if sunrise_dt is None or sunset_dt is None:
-                            # Fallback parsing
-                            sunrise_dt = datetime.fromisoformat(next_sunrise.replace('Z', '+00:00'))
-                            sunset_dt = datetime.fromisoformat(next_sunset.replace('Z', '+00:00'))
-
-                        # Make check_time timezone aware using HA's timezone
-                        if check_time.tzinfo is None:
-                            check_time = dt_util.as_local(check_time)
-
-                        # Convert all to same timezone for comparison
-                        sunrise_dt = dt_util.as_local(sunrise_dt)
-                        sunset_dt = dt_util.as_local(sunset_dt)
-                        check_time = dt_util.as_local(check_time)
-
-                        # If check time is before next sunrise, it's night
-                        # If check time is after next sunset, it's night
-                        # Otherwise it's day
-                        if sunrise_dt < sunset_dt:
-                            # Normal day: night is before sunrise or after sunset
-                            return check_time < sunrise_dt or check_time > sunset_dt
-                        else:
-                            # Crossing midnight
-                            return sunset_dt < check_time < sunrise_dt
-                    except (ValueError, AttributeError, TypeError) as e:
-                        _LOGGER.debug(f"Error parsing sun times: {e}")
-                        pass
-
-            # Fallback to simple time check
-            return check_time.hour >= 19 or check_time.hour < 7
+                return sun_entity.state == "below_horizon"
+            check_time = dt_util.utcnow()
+        elif check_time.tzinfo is None:
+            check_time = dt_util.as_utc(dt_util.as_local(check_time))
+        config = self.hass.config
+        lat = config.latitude if config.latitude is not None else solar.FALLBACK_LATITUDE
+        lon = config.longitude if config.longitude is not None else solar.FALLBACK_LONGITUDE
+        return not solar.is_sun_up(check_time, lat, lon)
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
@@ -2083,7 +2032,7 @@ class LocalWeatherForecastWeather(WeatherEntity):
         humidity = self.humidity
 
         latitude = self._latitude()
-        longitude = self.hass.config.longitude if self.hass and self.hass.config.longitude else 21.25
+        longitude = self.hass.config.longitude if self.hass and self.hass.config.longitude is not None else solar.FALLBACK_LONGITUDE
         hemisphere = self._get_config(CONF_HEMISPHERE) or "north"
 
         elevation = self._get_config(CONF_ELEVATION)

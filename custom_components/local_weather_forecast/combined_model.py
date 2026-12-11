@@ -18,6 +18,7 @@ import logging
 import math
 from datetime import datetime, timedelta, timezone
 
+from . import solar
 from .sager import SAGER_MAX_LEAD_HOURS
 
 _LOGGER = logging.getLogger(__name__)
@@ -409,8 +410,8 @@ def generate_enhanced_hourly_forecast(
                 temp_trend=weather_data.get("temperature_trend", 0.0),
                 forecast_code=forecast_code,
                 current_hour=start_time.hour if start_time else datetime.now(timezone.utc).hour,
-                latitude=weather_data.get("latitude", 48.72),
-                longitude=weather_data.get("longitude", 21.25),
+                latitude=weather_data.get("latitude", solar.FALLBACK_LATITUDE),
+                longitude=weather_data.get("longitude", solar.FALLBACK_LONGITUDE),
                 humidity=weather_data.get("humidity"),
                 cloud_cover=weather_data.get("cloud_cover"),
                 solar_radiation=weather_data.get("solar_radiation"),
@@ -479,8 +480,8 @@ def calculate_weather_aware_temperature(
     temp_trend: float,
     forecast_code: int,
     current_hour: int,
-    latitude: float = 48.72,
-    longitude: float = 21.25,
+    latitude: float = solar.FALLBACK_LATITUDE,
+    longitude: float = solar.FALLBACK_LONGITUDE,
     humidity: float | None = None,
     cloud_cover: float | None = None,
     solar_radiation: float | None = None,
@@ -548,7 +549,7 @@ def calculate_weather_aware_temperature(
         try:
             _lat = float(latitude)
         except (TypeError, ValueError):
-            _lat = 48.72
+            _lat = _solar.FALLBACK_LATITUDE
         _doy = (_solar.day_of_year_for_month(current_month) if current_month is not None
                 else _solar.day_of_year(datetime.now(timezone.utc)))
         _sin_noon = math.sin(math.radians(max(0.0, _solar.noon_elevation_deg(_lat, _doy))))
@@ -584,7 +585,7 @@ def calculate_weather_aware_temperature(
         lon = float(longitude)
     except (TypeError, ValueError):
         # Fallback for Mock or invalid coordinates
-        lat, lon = 48.72, 21.25
+        lat, lon = solar.FALLBACK_LATITUDE, solar.FALLBACK_LONGITUDE
 
     if current_month is not None:
         doy = solar.day_of_year_for_month(current_month)
