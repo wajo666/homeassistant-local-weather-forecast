@@ -767,3 +767,47 @@ class TestReviewFixes:
         from custom_components.local_weather_forecast import RELOAD_KEYS
 
         assert "enable_sager" in RELOAD_KEYS
+
+
+# ---------------------------------------------------------------------------
+# Deferred minors from the 3.2.0 review
+# ---------------------------------------------------------------------------
+
+
+class TestDeferredMinors:
+    def test_one_missing_bearing_keeps_last_direction(self):
+        """M4: a single unavailable wind vane reading does not stop Sager."""
+        t = SagerTracker()
+        _fill(t, b_start=180.0, b_end=200.0)
+        t.add(NOW + timedelta(minutes=10), 1012.0, None, 5.0)
+        result, status = t.predict(NOW + timedelta(minutes=10), LAT, 2)
+        assert status == "ok"
+        assert result is not None
+
+    def test_long_missing_bearing_reports_no_wind_direction(self):
+        """M4: a vane silent for over 30 minutes still reports the problem."""
+        t = SagerTracker()
+        _fill(t, b_start=180.0, b_end=200.0)
+        t.add(NOW + timedelta(minutes=40), 1012.0, None, 5.0)
+        _result, status = t.predict(NOW + timedelta(minutes=40), LAT, 2)
+        assert status == "no_wind_direction"
+
+    def test_equator_latitude_zero_is_kept(self):
+        """M5: latitude 0.0 (equator) is a value, not 'unset'."""
+        from custom_components.local_weather_forecast.sager import sager_latitude
+
+        hass = SimpleNamespace(config=SimpleNamespace(latitude=0.0))
+        assert sager_latitude({}, hass) == 0.0
+        assert sager_latitude({"latitude": 0.0}, SimpleNamespace(config=SimpleNamespace(latitude=48.0))) == 0.0
+        assert sager_latitude({}, SimpleNamespace(config=SimpleNamespace(latitude=None))) == 50.0
+
+    def test_rain_rate_check_rejects_out_of_range(self):
+        """M7: the sensor path rejects impossible rain rates like the weather entity."""
+        from custom_components.local_weather_forecast.sager import rain_rate_is_raining
+
+        assert rain_rate_is_raining("1.2") is True
+        assert rain_rate_is_raining("0") is False
+        assert rain_rate_is_raining("unavailable") is False
+        assert rain_rate_is_raining("nan") is False
+        assert rain_rate_is_raining("100000") is False
+        assert rain_rate_is_raining("-1") is False

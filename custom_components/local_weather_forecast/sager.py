@@ -28,9 +28,12 @@ from homeassistant.components.recorder import get_instance, history
 
 from .const import (
     CONF_ENABLE_SAGER,
+    CONF_LATITUDE,
     CONF_WIND_DIRECTION_SENSOR,
     DEFAULT_ENABLE_SAGER,
+    DEFAULT_LATITUDE,
     DOMAIN,
+    SENSOR_QC_LIMITS,
 )
 from .forecast_data import SAGER_FORECAST_TEXTS
 from .sager_table import SAGER_TABLE
@@ -244,6 +247,8 @@ KEEP = timedelta(hours=7)
 MIN_SPACING = timedelta(minutes=5)
 # Wind below this (m/s) is calm (Beaufort 0): the "Z" row, direction not needed
 CALM_MS = 0.3
+# A wind vane gap up to this long keeps the last measured direction
+BEARING_HOLD = timedelta(minutes=30)
 
 STATUS_OK = "ok"
 STATUS_WARMING_UP = "warming_up"
@@ -375,7 +380,15 @@ class SagerTracker:
         latest = self._samples[-1]
         calm = latest[3] is not None and latest[3] < CALM_MS
         if latest[2] is None and not calm:
-            return None, STATUS_NO_WIND_DIRECTION
+            # Short vane gap: keep the last direction measured within BEARING_HOLD
+            held = next(
+                (s for s in reversed(self._samples)
+                 if s[2] is not None and latest[0] - s[0] <= BEARING_HOLD),
+                None,
+            )
+            if held is None:
+                return None, STATUS_NO_WIND_DIRECTION
+            latest = (latest[0], latest[1], held[2], latest[3])
         old = self._oldest_in_window(now, need_bearing=not calm)
         if old is None:
             return None, STATUS_WARMING_UP
@@ -400,6 +413,29 @@ class SagerTracker:
         if result is None:
             return None, STATUS_NO_FORECAST
         return result, STATUS_OK
+
+
+def sager_latitude(data: dict, hass: Any) -> float:
+    """Latitude for the Sager zone: config, else HA's location, else default.
+
+    0.0 (the equator) is a valid latitude, so only None counts as unset.
+    """
+    latitude = data.get(CONF_LATITUDE)
+    if latitude is None:
+        latitude = getattr(getattr(hass, "config", None), "latitude", None)
+    return DEFAULT_LATITUDE if latitude is None else float(latitude)
+
+
+def rain_rate_is_raining(state_value: Any) -> bool:
+    """True when a rain rate reading is valid (QC range) and above zero."""
+    try:
+        value = float(state_value)
+    except (TypeError, ValueError):
+        return False
+    if math.isnan(value) or math.isinf(value):
+        return False
+    qc_min, qc_max = SENSOR_QC_LIMITS["precipitation"]
+    return qc_min <= value <= qc_max and value > 0
 
 
 def get_sager_tracker(hass: Any, entry_id: str) -> SagerTracker:

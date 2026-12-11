@@ -94,7 +94,6 @@ from .const import (
     DEFAULT_ELEVATION,
     DEFAULT_ENABLE_WEATHER_ENTITY,
     DEFAULT_FORECAST_MODEL,
-    DEFAULT_LATITUDE,
     DEFAULT_PRESSURE_TYPE,
     DOMAIN,
     VERSION,
@@ -142,6 +141,7 @@ from .sager import (
     models_used,
     sager_attributes,
     sager_condition_from_pressure,
+    sager_latitude,
 )
 from .verification import ForecastVerifier
 
@@ -1991,10 +1991,7 @@ class LocalWeatherForecastWeather(WeatherEntity):
         return self._get_config(CONF_FORECAST_MODEL) or DEFAULT_FORECAST_MODEL
 
     def _latitude(self) -> float:
-        latitude = self._get_config(CONF_LATITUDE)
-        if latitude is None:
-            latitude = self.hass.config.latitude if self.hass and self.hass.config.latitude else DEFAULT_LATITUDE
-        return latitude
+        return sager_latitude({CONF_LATITUDE: self._get_config(CONF_LATITUDE)}, self.hass)
 
     def _sager_forecast(self, now=None):
         """Sager forecast (result, status, sky source) with this entity's sky."""

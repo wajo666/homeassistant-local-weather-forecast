@@ -30,9 +30,7 @@ from .const import (
     CONF_ELEVATION,
     CONF_ENABLE_SAGER,
     CONF_HEMISPHERE,
-    CONF_LATITUDE,
     DEFAULT_ENABLE_SAGER,
-    DEFAULT_LATITUDE,
     CONF_HUMIDITY_SENSOR,
     CONF_PRESSURE_TYPE,
     CONF_PRESSURE_SENSOR,
@@ -96,8 +94,10 @@ from .sager import (
     entry_sager_forecast,
     get_sager_tracker,
     models_used,
+    rain_rate_is_raining,
     sager_attributes,
     sager_condition_from_pressure,
+    sager_latitude,
     sager_model_current,
 )
 from .combined_model import (
@@ -235,11 +235,7 @@ class _SagerSkyMixin:
     """Sager forecast for sensors (needs self.hass and self.config_entry)."""
 
     def _sager_latitude(self) -> float:
-        data = {**self.config_entry.data, **self.config_entry.options}
-        latitude = data.get(CONF_LATITUDE)
-        if latitude is None:
-            latitude = getattr(getattr(self.hass, "config", None), "latitude", None) or DEFAULT_LATITUDE
-        return latitude
+        return sager_latitude({**self.config_entry.data, **self.config_entry.options}, self.hass)
 
     def _sager_forecast(self, weather_state, p0: float | None, now=None):
         """Sager forecast with the best available sky state.
@@ -252,10 +248,7 @@ class _SagerSkyMixin:
         if rain_id := data.get(CONF_RAIN_RATE_SENSOR):
             rain_state = self.hass.states.get(rain_id)
             if rain_state is not None:
-                try:
-                    raining = float(rain_state.state) > 0
-                except (TypeError, ValueError):
-                    raining = False
+                raining = rain_rate_is_raining(rain_state.state)
         if p0 is None:
             p0 = get_sager_tracker(self.hass, self.config_entry.entry_id).latest_pressure
         pressure_condition = sager_condition_from_pressure(p0)
