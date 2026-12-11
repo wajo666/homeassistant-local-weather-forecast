@@ -132,9 +132,15 @@ from .forecast_calculator import (
     TemperatureModel,
     ZambrettiForecaster,
 )
-from .language import get_wind_type, get_visibility_estimate
+from .language import get_language_index, get_wind_type, get_visibility_estimate
 from .unit_conversion import UnitConverter
 from .entity_ids import resolve_entity_id
+from .sager import (
+    entry_sager_forecast,
+    get_sager_tracker,
+    models_used,
+    sager_attributes,
+)
 from .verification import ForecastVerifier
 
 _LOGGER = logging.getLogger(__name__)
@@ -1905,6 +1911,9 @@ class LocalWeatherForecastWeather(WeatherEntity):
         if self._station_climate is not None:
             attrs["station_mean_max_14d"], attrs["station_mean_min_14d"] = self._station_climate
 
+        # Sager Weathercaster (status also when it does not vote)
+        attrs.update(self._sager_state_attributes(self._forecast_model()))
+
         return attrs
 
     def _get_beaufort_number(self, wind_speed: float) -> int:
@@ -1979,6 +1988,45 @@ class LocalWeatherForecastWeather(WeatherEntity):
     def _forecast_model(self) -> str:
         return self._get_config(CONF_FORECAST_MODEL) or DEFAULT_FORECAST_MODEL
 
+    def _latitude(self) -> float:
+        latitude = self._get_config(CONF_LATITUDE)
+        if latitude is None:
+            latitude = self.hass.config.latitude if self.hass and self.hass.config.latitude else DEFAULT_LATITUDE
+        return latitude
+
+    def _sager_forecast(self, now=None):
+        """Sager forecast (result, status, sky source) with this entity's sky."""
+        return entry_sager_forecast(
+            self.hass,
+            self._entry.entry_id,
+            {**self._entry.data, **self._entry.options},
+            now or dt_util.utcnow(),
+            self._latitude(),
+            cloud_cover=self.cloud_coverage,
+            raining=self._rain_sensor_ok() and self._current_rain_rate() > 0,
+            condition=self.condition,
+        )
+
+    def _sager_vote(self, forecast_model: str, now=None) -> int | None:
+        """Sager code for the forecast ensemble (None = Sager does not vote)."""
+        if forecast_model != FORECAST_MODEL_ENHANCED:
+            return None
+        result, _status, _source = self._sager_forecast(now)
+        return result.code if result is not None else None
+
+    def _sager_state_attributes(self, forecast_model: str, now=None) -> dict[str, Any]:
+        result, status, source = self._sager_forecast(now)
+        attrs = sager_attributes(
+            result,
+            status,
+            source,
+            self._latitude(),
+            get_language_index(self.hass),
+            get_sager_tracker(self.hass, self._entry.entry_id).latest_wind_speed,
+        )
+        attrs["models_used"] = models_used(forecast_model, result is not None)
+        return attrs
+
     def _create_hourly_generator(self) -> HourlyForecastGenerator | None:
         """Build the hourly generator from the current sensors and settings.
 
@@ -2007,9 +2055,7 @@ class LocalWeatherForecastWeather(WeatherEntity):
         cloud_cover = self.cloud_coverage  # measured, daytime only
         humidity = self.humidity
 
-        latitude = self._get_config(CONF_LATITUDE)
-        if latitude is None:
-            latitude = self.hass.config.latitude if self.hass and self.hass.config.latitude else DEFAULT_LATITUDE
+        latitude = self._latitude()
         longitude = self.hass.config.longitude if self.hass and self.hass.config.longitude else 21.25
         hemisphere = self._get_config(CONF_HEMISPHERE) or "north"
 
@@ -2056,6 +2102,8 @@ class LocalWeatherForecastWeather(WeatherEntity):
             current_condition=self.condition,
             longitude=longitude,
         )
+
+        hourly_gen.sager_code = self._sager_vote(forecast_model)
 
         if self._verifier is not None:
             verifier = self._verifier

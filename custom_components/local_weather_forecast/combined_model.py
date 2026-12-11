@@ -18,6 +18,8 @@ import logging
 import math
 from datetime import datetime, timedelta, timezone
 
+from .sager import SAGER_MAX_LEAD_HOURS
+
 _LOGGER = logging.getLogger(__name__)
 
 
@@ -37,10 +39,12 @@ def calculate_combined_forecast_with_time(
     source: str = "CombinedModel",
     cloud_cover: float | None = None,
     humidity: float | None = None,
+    sager_code: int | None = None,
 ) -> tuple[int, float, float, bool]:
-    """Combine Zambretti and Negretti & Zambra into one forecast code.
+    """Combine Zambretti, Negretti & Zambra (and Sager) into one forecast code.
 
-    The code is the mean of both codes (rounded half up). In the first
+    The code is the mean of the available codes (rounded half up): Zambretti
+    and Negretti always, Sager when it has a forecast (sager_code). In the first
     DRY_AIR_CHECK_HOURS a rain code (>= 13) is capped to "Fairly fine" (5)
     when the measured air cannot produce rain soon: clear sky and RH < 50 %,
     or RH < 35 % without a cloud measurement.
@@ -54,17 +58,21 @@ def calculate_combined_forecast_with_time(
         source: Source identifier for logging
         cloud_cover: Measured cloud cover in % (None = not measured)
         humidity: Relative humidity in % (None = not measured)
+        sager_code: Sager Weathercaster code 0-25 (None = no Sager vote)
 
     Returns:
         (forecast_code, zambretti_weight, negretti_weight, consensus)
-        consensus = the two codes differ by at most 1.
+        consensus = all codes differ by at most 1.
     """
     zambretti_num = int(zambretti_result[1]) if len(zambretti_result) > 1 else 0
     negretti_num = int(negretti_result[1]) if len(negretti_result) > 1 else 0
 
-    zambretti_weight, negretti_weight = 0.5, 0.5
-    consensus = abs(zambretti_num - negretti_num) <= 1
-    mean = zambretti_weight * zambretti_num + negretti_weight * negretti_num
+    codes = [zambretti_num, negretti_num]
+    if sager_code is not None:
+        codes.append(int(sager_code))
+    zambretti_weight = negretti_weight = 1.0 / len(codes)
+    consensus = max(codes) - min(codes) <= 1
+    mean = sum(codes) / len(codes)
     forecast_number = max(0, min(25, int(math.floor(mean + 0.5))))
 
     if forecast_number >= 13 and hours_ahead <= DRY_AIR_CHECK_HOURS:
@@ -82,7 +90,7 @@ def calculate_combined_forecast_with_time(
 
     _LOGGER.debug(
         f"{source}: P={current_pressure:.1f} hPa, ΔP={pressure_change:+.1f} hPa, "
-        f"h={hours_ahead}: Z={zambretti_num} N={negretti_num} → {forecast_number}"
+        f"h={hours_ahead}: Z={zambretti_num} N={negretti_num} S={sager_code} → {forecast_number}"
         f"{' (consensus)' if consensus else ''}"
     )
     return (forecast_number, zambretti_weight, negretti_weight, consensus)
@@ -96,6 +104,7 @@ def calculate_combined_forecast(
     source: str = "CombinedModel",
     cloud_cover: float | None = None,
     humidity: float | None = None,
+    sager_code: int | None = None,
 ) -> tuple[int, float, float, bool]:
     """Combined forecast for the current reading (hours_ahead = 0)."""
     return calculate_combined_forecast_with_time(
@@ -107,6 +116,7 @@ def calculate_combined_forecast(
         source=source,
         cloud_cover=cloud_cover,
         humidity=humidity,
+        sager_code=sager_code,
     )
 
 
@@ -190,6 +200,13 @@ def _barometric_results(weather_data: dict, hour: int) -> tuple[list, list]:
         weather_data.get("zambretti_result", ["", 13]),
         weather_data.get("negretti_result", ["", 13]),
     )
+
+
+def _sager_code_at(weather_data: dict, hour: int) -> int | None:
+    """Sager vote for `hour` (Sager forecasts the next 24 hours only)."""
+    if hour > SAGER_MAX_LEAD_HOURS:
+        return None
+    return weather_data.get("sager_code")
 
 
 def _pressure_at(weather_data: dict, hour: int) -> float:
@@ -337,6 +354,7 @@ def generate_enhanced_hourly_forecast(
                 source=f"Enhanced_h{hour}",
                 cloud_cover=weather_data.get("cloud_cover"),
                 humidity=weather_data.get("humidity"),
+                sager_code=_sager_code_at(weather_data, hour),
             )
 
             # Blend: linear transition from WMO (h4) to barometric (h6)
@@ -383,6 +401,7 @@ def generate_enhanced_hourly_forecast(
                 source=f"Enhanced_h{hour}",
                 cloud_cover=weather_data.get("cloud_cover"),
                 humidity=weather_data.get("humidity"),
+                sager_code=_sager_code_at(weather_data, hour),
             )
 
             # Get forecast text

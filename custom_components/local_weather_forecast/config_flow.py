@@ -14,6 +14,7 @@ from homeassistant.helpers import selector
 
 from .const import (
     CONF_ELEVATION,
+    CONF_ENABLE_SAGER,
     CONF_ENABLE_WEATHER_ENTITY,
     CONF_FORECAST_MODEL,
     CONF_HEMISPHERE,
@@ -28,6 +29,7 @@ from .const import (
     CONF_WIND_GUST_SENSOR,
     CONF_WIND_SPEED_SENSOR,
     DEFAULT_ELEVATION,
+    DEFAULT_ENABLE_SAGER,
     DEFAULT_ENABLE_WEATHER_ENTITY,
     DEFAULT_FORECAST_MODEL,
     DEFAULT_HEMISPHERE,
@@ -739,6 +741,11 @@ class LocalWeatherForecastOptionsFlow(config_entries.OptionsFlow):
                 vol.Optional(
                     CONF_ENABLE_WEATHER_ENTITY,
                     default=current_config.get(CONF_ENABLE_WEATHER_ENTITY, DEFAULT_ENABLE_WEATHER_ENTITY),
+                ): selector.BooleanSelector(),
+                # Sager Weathercaster: only used with a wind direction sensor
+                vol.Optional(
+                    CONF_ENABLE_SAGER,
+                    default=current_config.get(CONF_ENABLE_SAGER, DEFAULT_ENABLE_SAGER),
                 ): selector.BooleanSelector(),
             }
         )

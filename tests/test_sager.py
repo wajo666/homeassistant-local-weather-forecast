@@ -197,3 +197,286 @@ class TestSagerFeed:
         s = self._sensor({})
         await s._feed_sager(1011.0)
         assert "local_weather_forecast_sager" not in s.hass.data
+
+
+from custom_components.local_weather_forecast.combined_model import (  # noqa: E402
+    calculate_combined_forecast_with_time,
+    generate_enhanced_hourly_forecast,
+)
+
+
+class TestSagerInEnhanced:
+    def test_combined_mean_with_sager(self):
+        num, _zw, _nw, consensus = calculate_combined_forecast_with_time(
+            ["", 10], ["", 12], 1010, -1, sager_code=17
+        )
+        assert num == 13 and consensus is False
+
+    def test_combined_without_sager_unchanged(self):
+        assert calculate_combined_forecast_with_time(["", 10], ["", 12], 1010, -1)[0] == 11
+
+    def test_combined_consensus_needs_all_three_close(self):
+        assert calculate_combined_forecast_with_time(["", 10], ["", 11], 1010, -1, sager_code=11)[3]
+        assert not calculate_combined_forecast_with_time(["", 10], ["", 11], 1010, -1, sager_code=18)[3]
+
+    def _orchestration(self, sager_code):
+        weather_data = {
+            "start_time": datetime.now(timezone.utc),
+            "temperature": 12.0,
+            "pressure": 1010.0,
+            "pressure_change": 0.0,
+            "humidity": 75.0,
+            "dewpoint": 7.0,
+            "condition": "cloudy",
+            "zambretti_result": ["", 10],
+            "negretti_result": ["", 12],
+            "temperature_trend": 0.0,
+            "sager_code": sager_code,
+        }
+        return generate_enhanced_hourly_forecast(weather_data=weather_data, hours=30, lang_index=1)
+
+    def test_orchestration_uses_sager_within_24h(self):
+        with_sager = self._orchestration(22)
+        without = self._orchestration(None)
+        assert with_sager[12]["condition_code"] == 15  # mean(10, 12, 22) = 14.67
+        assert without[12]["condition_code"] == 11
+
+    def test_sager_ignored_after_24h(self):
+        assert self._orchestration(22)[30]["condition_code"] == self._orchestration(None)[30]["condition_code"]
+
+
+class TestEntrySager:
+    def _hass(self):
+        return SimpleNamespace(data={})
+
+    def test_disabled(self):
+        from custom_components.local_weather_forecast.sager import entry_sager_forecast
+
+        result = entry_sager_forecast(
+            self._hass(), "e", {"enable_sager": False, "wind_direction_sensor": "sensor.wd"},
+            NOW, LAT, cloud_cover=None, raining=False, condition="sunny",
+        )
+        assert result == (None, "disabled", "none")
+
+    def test_no_wind_sensor(self):
+        from custom_components.local_weather_forecast.sager import entry_sager_forecast
+
+        result = entry_sager_forecast(
+            self._hass(), "e", {}, NOW, LAT, cloud_cover=None, raining=False, condition="sunny",
+        )
+        assert result == (None, "no_wind_direction", "none")
+
+    def test_ok_and_attributes(self):
+        from custom_components.local_weather_forecast.sager import (
+            entry_sager_forecast,
+            get_sager_tracker,
+            sager_attributes,
+        )
+
+        hass = self._hass()
+        _fill(get_sager_tracker(hass, "e"))
+        result, status, source = entry_sager_forecast(
+            hass, "e", {"wind_direction_sensor": "sensor.wd"},
+            NOW, LAT, cloud_cover=None, raining=False, condition="partlycloudy",
+        )
+        assert status == "ok" and source == "condition"
+        attrs = sager_attributes(result, status, source, LAT, lang_index=1)
+        assert attrs["forecast_sager"][1] == result.code
+        assert attrs["forecast_sager"][2] == result.letter
+        assert attrs["sager_status"] == "ok"
+        assert attrs["sager_sky_source"] == "condition"
+        assert attrs["sager_wind_forecast"]
+
+    def test_attributes_when_not_running(self):
+        from custom_components.local_weather_forecast.sager import sager_attributes
+
+        attrs = sager_attributes(None, "warming_up", "none", LAT, lang_index=1)
+        assert attrs["forecast_sager"] is None
+        assert attrs["sager_wind_forecast"] is None
+        assert attrs["sager_status"] == "warming_up"
+
+
+class TestSagerWindText:
+    def test_pair_and_beaufort(self):
+        from custom_components.local_weather_forecast.sager import SagerResult, sager_wind_text
+
+        # direction 6 in the temperate north = SW or W, "S" velocity = strong (6 Bft)
+        assert sager_wind_text(SagerResult("A", "S", "6", None), LAT, None) == "SW-W 6 Bft"
+
+    def test_variable_and_relative_velocity(self):
+        from custom_components.local_weather_forecast.sager import SagerResult, sager_wind_text
+
+        # 9 = variable; "N" = one Beaufort more than now (5 m/s = 3 Bft)
+        assert sager_wind_text(SagerResult("A", "N", "9", None), LAT, 5.0) == "variable 4 Bft"
+        assert sager_wind_text(SagerResult("A", "N", "9", None), LAT, None) == "variable"
+
+    def test_shift_to_second_direction(self):
+        from custom_components.local_weather_forecast.sager import SagerResult, sager_wind_text
+
+        assert sager_wind_text(SagerResult("A", "F", "1", "3"), LAT, None) == "N-NE > E-SE 4 Bft"
+
+
+class TestOptionsFlowSager:
+    async def test_options_flow_has_sager_toggle(self):
+        from unittest.mock import Mock
+        from custom_components.local_weather_forecast.config_flow import (
+            LocalWeatherForecastOptionsFlow,
+        )
+
+        entry = SimpleNamespace(data={"pressure_sensor": "sensor.p"}, entry_id="e")
+        flow = LocalWeatherForecastOptionsFlow()
+        flow.hass = Mock()
+        with patch.object(LocalWeatherForecastOptionsFlow, "config_entry", entry):
+            result = await flow.async_step_init()
+        keys = {str(k): k for k in result["data_schema"].schema}
+        assert "enable_sager" in keys
+        assert keys["enable_sager"].default() is True
+
+
+class TestGeneratorPassesSager:
+    def _generator(self, sager_code):
+        from unittest.mock import MagicMock
+        from custom_components.local_weather_forecast.forecast_calculator import (
+            HourlyForecastGenerator,
+            PressureModel,
+            TemperatureModel,
+            ZambrettiForecaster,
+        )
+
+        hass = MagicMock()
+        hass.states.get = MagicMock(return_value=None)
+        hass.config.latitude = 48.0
+        hass.config.longitude = 17.0
+        gen = HourlyForecastGenerator(
+            hass, PressureModel(1010.0, -1.0), TemperatureModel(10.0, 0.0),
+            ZambrettiForecaster(hass=hass, latitude=48.0),
+            wind_direction=180, wind_speed=5.0, forecast_model="enhanced",
+        )
+        gen.sager_code = sager_code
+        return gen
+
+    def test_orchestration_gets_sager_code(self):
+        captured = {}
+
+        def fake(weather_data, hours, lang_index):
+            captured.update(weather_data)
+            return []
+
+        with patch("custom_components.local_weather_forecast.combined_model.generate_enhanced_hourly_forecast", side_effect=fake):
+            self._generator(18).generate(hours_count=12, interval_hours=1)
+        assert captured["sager_code"] == 18
+
+    def test_legacy_enhanced_path_votes_within_24h(self):
+        from custom_components.local_weather_forecast import combined_model
+
+        calls = []
+        real = combined_model.calculate_combined_forecast_with_time
+
+        def spy(*args, **kwargs):
+            calls.append((kwargs.get("hours_ahead"), kwargs.get("sager_code")))
+            return real(*args, **kwargs)
+
+        with patch.object(combined_model, "calculate_combined_forecast_with_time", side_effect=spy):
+            self._generator(18).generate(hours_count=30, interval_hours=3)
+        assert calls
+        assert all(code == 18 for h, code in calls if h <= 24)
+        assert all(code is None for h, code in calls if h > 24)
+
+
+class TestEntitiesSager:
+    def test_combined_forecast_wrapper_accepts_sager(self):
+        from custom_components.local_weather_forecast.combined_model import calculate_combined_forecast
+
+        assert calculate_combined_forecast(["", 10], ["", 12], 1010, -1, sager_code=17)[0] == 13
+
+    def test_condition_from_pressure(self):
+        from custom_components.local_weather_forecast.sager import sager_condition_from_pressure
+
+        assert sager_condition_from_pressure(1025.0) == "sunny"
+        assert sager_condition_from_pressure(1018.0) == "partlycloudy"
+        assert sager_condition_from_pressure(1005.0) == "cloudy"
+        assert sager_condition_from_pressure(None) is None
+
+    def _enhanced(self, states, data):
+        from custom_components.local_weather_forecast.sensor import LocalForecastEnhancedSensor
+
+        s = LocalForecastEnhancedSensor.__new__(LocalForecastEnhancedSensor)
+        s.hass = SimpleNamespace(data={}, states=SimpleNamespace(get=states.get))
+        s.config_entry = SimpleNamespace(entry_id="e", data=data, options={})
+        _fill(get_sager_tracker_for(s.hass))
+        return s
+
+    def test_enhanced_sky_from_weather_entity(self):
+        weather = SimpleNamespace(state="sunny", attributes={"cloud_coverage": 70})
+        s = self._enhanced({}, {"wind_direction_sensor": "sensor.wd"})
+        result, status, source = s._sager_forecast(weather, 1012.0, now=NOW)
+        assert status == "ok" and source == "solar"
+
+    def test_enhanced_sky_from_pressure_without_weather_entity(self):
+        s = self._enhanced({}, {"wind_direction_sensor": "sensor.wd"})
+        result, status, source = s._sager_forecast(None, 1025.0, now=NOW)
+        assert status == "ok" and source == "pressure"
+
+    def test_enhanced_rain_sensor_wins(self):
+        rain = SimpleNamespace(state="1.2", attributes={})
+        s = self._enhanced({"sensor.rain": rain}, {"wind_direction_sensor": "sensor.wd", "rain_rate_sensor": "sensor.rain"})
+        assert s._sager_forecast(None, 1025.0, now=NOW)[2] == "rain_sensor"
+
+    def test_models_used(self):
+        from custom_components.local_weather_forecast.sager import models_used
+
+        assert models_used("enhanced", True) == ["zambretti", "negretti", "sager"]
+        assert models_used("enhanced", False) == ["zambretti", "negretti"]
+        assert models_used("zambretti", True) == ["zambretti"]
+        assert models_used("negretti", True) == ["negretti"]
+
+
+def get_sager_tracker_for(hass):
+    from custom_components.local_weather_forecast.sager import get_sager_tracker
+
+    return get_sager_tracker(hass, "e")
+
+
+class TestWeatherEntitySager:
+    def _weather(self, data, condition="partlycloudy", cloud=None, rain=0.0):
+        from custom_components.local_weather_forecast.weather import LocalWeatherForecastWeather
+
+        w = LocalWeatherForecastWeather.__new__(LocalWeatherForecastWeather)
+        w.hass = SimpleNamespace(data={}, config=SimpleNamespace(latitude=LAT, language="en"), config_entries=SimpleNamespace(async_entries=lambda domain: []))
+        w._entry = SimpleNamespace(entry_id="e", data=data, options={})
+        _fill(get_sager_tracker_for(w.hass))
+        return w, condition, cloud, rain
+
+    def _patch(self, condition, cloud, rain):
+        from custom_components.local_weather_forecast.weather import LocalWeatherForecastWeather
+        from unittest.mock import PropertyMock
+
+        return (
+            patch.object(LocalWeatherForecastWeather, "condition", new_callable=PropertyMock, return_value=condition),
+            patch.object(LocalWeatherForecastWeather, "cloud_coverage", new_callable=PropertyMock, return_value=cloud),
+            patch.object(LocalWeatherForecastWeather, "_rain_sensor_ok", return_value=rain > 0),
+            patch.object(LocalWeatherForecastWeather, "_current_rain_rate", return_value=rain),
+        )
+
+    def test_vote_only_in_enhanced(self):
+        w, c, cl, r = self._weather({"wind_direction_sensor": "sensor.wd"})
+        p1, p2, p3, p4 = self._patch(c, cl, r)
+        with p1, p2, p3, p4:
+            assert w._sager_vote("enhanced", now=NOW) is not None
+            assert w._sager_vote("zambretti", now=NOW) is None
+            assert w._sager_vote("negretti", now=NOW) is None
+
+    def test_no_vote_when_disabled(self):
+        w, c, cl, r = self._weather({"wind_direction_sensor": "sensor.wd", "enable_sager": False})
+        p1, p2, p3, p4 = self._patch(c, cl, r)
+        with p1, p2, p3, p4:
+            assert w._sager_vote("enhanced", now=NOW) is None
+
+    def test_weather_attributes(self):
+        w, c, cl, r = self._weather({"wind_direction_sensor": "sensor.wd"}, cloud=90)
+        p1, p2, p3, p4 = self._patch(c, cl, r)
+        with p1, p2, p3, p4:
+            attrs = w._sager_state_attributes("enhanced", now=NOW)
+        assert attrs["sager_status"] == "ok"
+        assert attrs["sager_sky_source"] == "solar"
+        assert attrs["models_used"] == ["zambretti", "negretti", "sager"]

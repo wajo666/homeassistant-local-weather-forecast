@@ -55,7 +55,8 @@
           "hemisphere": "Hemisféra",
           "forecast_model": "Model predpovede",
           "language": "Jazyk predpovede",
-          "enable_weather_entity": "Povoliť weather entitu"
+          "enable_weather_entity": "Povoliť weather entitu",
+          "enable_sager": "Sager Weathercaster"
         },
         "data_description": {
           "pressure_sensor": "Barometrický tlakový senzor (povinný). Podporuje hPa, mbar, inHg, mmHg - automaticky konvertované.",
@@ -66,7 +67,8 @@
           "hemisphere": "Vaša hemisféra pre sezónne úpravy počasia. Automaticky detekované z polohy Home Assistant (zemepisná šírka >= 0 = Sever, < 0 = Juh).",
           "forecast_model": "Vyberte algoritmus predpovede: Enhanced (kombinuje oba, odporúčané), Zambretti (klasický, optimalizovaný pre stúpajúci/klesajúci tlak), alebo Negretti-Zambra (metóda posuvného pravítka, konzervatívny).",
           "language": "Vyberte jazyk pre text predpovede. Prepíše systémový jazyk Home Assistant.",
-          "enable_weather_entity": "Vytvorte weather entitu ktorú možno použiť v kartách počasia a automatizáciách"
+          "enable_weather_entity": "Vytvorte weather entitu ktorú možno použiť v kartách počasia a automatizáciách",
+          "enable_sager": "Tretí predpovedný model v Enhanced: používa smer vetra a jeho zmenu za 6 h. Potrebuje senzor smeru vetra, inak sa nepoužije."
         }
       }
     },
@@ -78,4 +80,3 @@
     }
   }
 }
-

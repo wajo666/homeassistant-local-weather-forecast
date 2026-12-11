@@ -29,6 +29,8 @@ from .const import (
     VERSION,
     CONF_ELEVATION,
     CONF_HEMISPHERE,
+    CONF_LATITUDE,
+    DEFAULT_LATITUDE,
     CONF_HUMIDITY_SENSOR,
     CONF_PRESSURE_TYPE,
     CONF_PRESSURE_SENSOR,
@@ -87,7 +89,13 @@ from .language import (
     get_frost_risk_text,
     get_convective_risk_text,
 )
-from .sager import get_sager_tracker
+from .sager import (
+    entry_sager_forecast,
+    get_sager_tracker,
+    models_used,
+    sager_attributes,
+    sager_condition_from_pressure,
+)
 from .combined_model import (
     calculate_combined_forecast,
     calculate_weather_aware_temperature,
@@ -2069,6 +2077,47 @@ class LocalForecastEnhancedSensor(LocalWeatherForecastEntity):
         """Determine atmospheric stability based on wind speed and gust ratio."""
         return get_atmosphere_stability(wind_speed, gust_ratio)
 
+    def _sager_latitude(self) -> float:
+        data = {**self.config_entry.data, **self.config_entry.options}
+        latitude = data.get(CONF_LATITUDE)
+        if latitude is None:
+            latitude = getattr(getattr(self.hass, "config", None), "latitude", None) or DEFAULT_LATITUDE
+        return latitude
+
+    def _sager_forecast(self, weather_state, p0: float | None, now=None):
+        """Sager forecast with the best available sky state.
+
+        Sky: rain sensor (raining) > LWF weather entity (measured cloud cover,
+        else its condition) > rough sky from sea-level pressure.
+        """
+        data = {**self.config_entry.data, **self.config_entry.options}
+        raining = False
+        if rain_id := data.get(CONF_RAIN_RATE_SENSOR):
+            rain_state = self.hass.states.get(rain_id)
+            if rain_state is not None:
+                try:
+                    raining = float(rain_state.state) > 0
+                except (TypeError, ValueError):
+                    raining = False
+        if weather_state is not None and weather_state.state not in ("unknown", "unavailable"):
+            cloud = weather_state.attributes.get("cloud_coverage")
+            condition, condition_source = weather_state.state, "condition"
+        else:
+            cloud = None
+            condition, condition_source = sager_condition_from_pressure(p0), "pressure"
+        latitude = self._sager_latitude()
+        return entry_sager_forecast(
+            self.hass,
+            self.config_entry.entry_id,
+            data,
+            now or dt_util.utcnow(),
+            latitude,
+            cloud_cover=cloud,
+            raining=raining,
+            condition=condition,
+            condition_source=condition_source,
+        )
+
     async def async_update(self) -> None:
         """Update the enhanced forecast."""
         # Get forecast model from config (options first, then data fallback, then default)
@@ -2240,6 +2289,17 @@ class LocalForecastEnhancedSensor(LocalWeatherForecastEntity):
                 f"(wind={wind_speed:.1f} m/s, gust_ratio={gust_ratio:.2f})"
             )
 
+        # Sager Weathercaster (third vote in the Enhanced model)
+        sager_p0 = None
+        sager_p_state = self.hass.states.get(resolve_entity_id(self.hass, "sensor.local_forecast_pressure"))
+        if sager_p_state is not None:
+            try:
+                sager_p0 = float(sager_p_state.state)
+            except (TypeError, ValueError):
+                sager_p0 = None
+        sager_result, sager_status, sager_sky = self._sager_forecast(weather_entity, sager_p0)
+        sager_code = sager_result.code if sager_result is not None else None
+
         # Build enhanced forecast text
         # Select base forecast based on model configuration
         # Initialize weights for export
@@ -2294,7 +2354,8 @@ class LocalForecastEnhancedSensor(LocalWeatherForecastEntity):
                 negretti_result=negretti,
                 current_pressure=current_pressure,
                 pressure_change=pressure_change,
-                source="EnhancedSensor"
+                source="EnhancedSensor",
+                sager_code=sager_code,
             )
 
             # Get forecast text from selected model
@@ -2448,6 +2509,19 @@ class LocalForecastEnhancedSensor(LocalWeatherForecastEntity):
             # fixed "~98%"/"~94%" that was not based on any measurement.
             "accuracy_estimate": accuracy_estimate,
         }
+        self._attributes.update(
+            sager_attributes(
+                sager_result,
+                sager_status,
+                sager_sky,
+                self._sager_latitude(),
+                get_language_index(self.hass),
+                get_sager_tracker(self.hass, self.config_entry.entry_id).latest_wind_speed,
+            )
+        )
+        self._attributes["models_used"] = models_used(
+            forecast_model, sager_code is not None
+        )
         # Note: Home Assistant automatically writes state after async_update() completes
 
 

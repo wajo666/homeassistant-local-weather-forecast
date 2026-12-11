@@ -55,7 +55,8 @@
           "hemisphere": "Hemisphere",
           "forecast_model": "Forecast Model",
           "language": "Forecast Language",
-          "enable_weather_entity": "Enable Weather Entity"
+          "enable_weather_entity": "Enable Weather Entity",
+          "enable_sager": "Sager Weathercaster"
         },
         "data_description": {
           "pressure_sensor": "Barometric pressure sensor (required). Supports hPa, mbar, inHg, mmHg - automatically converted.",
@@ -66,7 +67,8 @@
           "hemisphere": "Your hemisphere for seasonal weather adjustments. Auto-detected from Home Assistant location (latitude >= 0 = North, < 0 = South).",
           "forecast_model": "Choose forecast algorithm: Enhanced (combines both, recommended), Zambretti (classic, optimized for rising/falling pressure), or Negretti-Zambra (slide rule method, conservative).",
           "language": "Select the language for forecast text output. Overrides the Home Assistant system language.",
-          "enable_weather_entity": "Create a weather entity that can be used in weather cards and automations"
+          "enable_weather_entity": "Create a weather entity that can be used in weather cards and automations",
+          "enable_sager": "Third forecast model in Enhanced: uses wind direction and its change over 6 h. Needs a wind direction sensor, otherwise it is not used."
         }
       }
     },
@@ -78,4 +80,3 @@
     }
   }
 }
-

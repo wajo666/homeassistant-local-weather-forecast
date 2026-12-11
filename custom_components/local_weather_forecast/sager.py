@@ -25,7 +25,12 @@ from typing import Any
 
 from homeassistant.components.recorder import get_instance, history
 
-from .const import DOMAIN
+from .const import (
+    CONF_ENABLE_SAGER,
+    CONF_WIND_DIRECTION_SENSOR,
+    DEFAULT_ENABLE_SAGER,
+    DOMAIN,
+)
 from .forecast_data import SAGER_FORECAST_TEXTS
 from .sager_table import SAGER_TABLE
 
@@ -301,6 +306,11 @@ class SagerTracker:
             self.add(*sample)
         _LOGGER.debug("Sager bootstrap: %d samples from the recorder", len(pressures))
 
+    @property
+    def latest_wind_speed(self) -> float | None:
+        """Last measured wind speed (m/s), if a wind speed sensor feeds it."""
+        return self._samples[-1][3] if self._samples else None
+
     def _oldest_in_window(self, now: datetime, need_bearing: bool) -> _Sample | None:
         for sample in self._samples:
             age = now - sample[0]
@@ -350,3 +360,118 @@ def get_sager_tracker(hass: Any, entry_id: str) -> SagerTracker:
     if entry_id not in trackers:
         trackers[entry_id] = SagerTracker()
     return trackers[entry_id]
+
+
+# ---------------------------------------------------------------------------
+# Entry level helpers: one call for the entities, and the UI attributes
+# ---------------------------------------------------------------------------
+
+# Sager forecasts the next 12-24 hours; later hours get no Sager vote
+SAGER_MAX_LEAD_HOURS = 24
+
+# Beaufort scale upper bounds (m/s) of forces 0..11
+_BEAUFORT_MS = (0.3, 1.6, 3.4, 5.5, 8.0, 10.8, 13.9, 17.2, 20.8, 24.5, 28.5, 32.7)
+# Sager velocity letters with a fixed force; N/D/U are relative to now
+_VELOCITY_BEAUFORT = {"F": 4, "S": 6, "G": 8, "W": 10, "H": 12}
+_VELOCITY_CHANGE = {"N": 1, "D": -1, "U": 0}
+
+
+def _beaufort(speed_ms: float) -> int:
+    for force, bound in enumerate(_BEAUFORT_MS):
+        if speed_ms < bound:
+            return force
+    return 12
+
+
+def _direction_pair(digit: str, directions: tuple[str, ...]) -> str:
+    if digit == "9" or not digit.isdigit() or not 1 <= int(digit) <= 8:
+        return "variable"
+    i = int(digit) - 1
+    return f"{directions[i]}-{directions[(i + 1) % 8]}"
+
+
+def sager_wind_text(result: SagerResult, latitude: float, current_ms: float | None) -> str:
+    """Expected wind, e.g. "SW-W 6 Bft" or "N-NE > E-SE 4 Bft"."""
+    directions = _zone_directions(latitude)
+    text = _direction_pair(result.wind_from, directions)
+    if result.wind_to:
+        text += f" > {_direction_pair(result.wind_to, directions)}"
+    force = _VELOCITY_BEAUFORT.get(result.velocity)
+    if force is None and result.velocity in _VELOCITY_CHANGE and current_ms is not None:
+        force = max(0, min(12, _beaufort(current_ms) + _VELOCITY_CHANGE[result.velocity]))
+    return f"{text} {force} Bft" if force is not None else text
+
+
+def entry_sager_forecast(
+    hass: Any,
+    entry_id: str,
+    data: Any,
+    now: datetime,
+    latitude: float,
+    *,
+    cloud_cover: float | None,
+    raining: bool,
+    condition: str | None,
+    condition_source: str = "condition",
+) -> tuple[SagerResult | None, str, str]:
+    """Sager forecast of a config entry: (result, status, sky source).
+
+    condition_source names where `condition` came from ("condition" = the
+    weather entity, "pressure" = sager_condition_from_pressure).
+    """
+    if not data.get(CONF_ENABLE_SAGER, DEFAULT_ENABLE_SAGER):
+        return None, STATUS_DISABLED, "none"
+    if not data.get(CONF_WIND_DIRECTION_SENSOR):
+        return None, STATUS_NO_WIND_DIRECTION, "none"
+    sky, source = sager_sky_level(cloud_cover, raining, condition)
+    if source == "condition":
+        source = condition_source
+    result, status = get_sager_tracker(hass, entry_id).predict(now, latitude, sky)
+    return result, status, source
+
+
+def sager_attributes(
+    result: SagerResult | None,
+    status: str,
+    sky_source: str,
+    latitude: float,
+    lang_index: int,
+    current_ms: float | None = None,
+) -> dict[str, Any]:
+    """State attributes describing the Sager forecast (also when it is not running)."""
+    return {
+        "forecast_sager": (
+            [sager_text(result.letter, lang_index), result.code, result.letter]
+            if result is not None
+            else None
+        ),
+        "sager_status": status,
+        "sager_sky_source": sky_source,
+        "sager_wind_forecast": (
+            sager_wind_text(result, latitude, current_ms) if result is not None else None
+        ),
+    }
+
+
+def sager_condition_from_pressure(p0: float | None) -> str | None:
+    """Rough sky from sea-level pressure, used only when nothing better exists.
+
+    Same thresholds as the main sensor's current condition: >= 1023 hPa
+    clear, 1015-1023 partly cloudy, below that overcast.
+    """
+    if p0 is None:
+        return None
+    if p0 >= 1023:
+        return "sunny"
+    if p0 >= 1015:
+        return "partlycloudy"
+    return "cloudy"
+
+
+def models_used(forecast_model: str, sager_running: bool) -> list[str]:
+    """Forecast models that voted for the shown forecast."""
+    if forecast_model == "zambretti":
+        return ["zambretti"]
+    if forecast_model == "negretti":
+        return ["negretti"]
+    return ["zambretti", "negretti"] + (["sager"] if sager_running else [])

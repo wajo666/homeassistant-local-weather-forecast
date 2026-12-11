@@ -26,6 +26,7 @@ from .const import (
 )
 from .zambretti import calculate_zambretti_forecast, zambretti_wind_factors
 from .combined_model import BAROMETRIC_LEAD_HOURS
+from .sager import SAGER_MAX_LEAD_HOURS
 from .forecast_mapping import map_forecast_to_condition, forecast_code_to_letter
 from .calculations import classify_precipitation_type
 
@@ -553,6 +554,9 @@ class HourlyForecastGenerator:
         self.longitude = longitude
         # Optional callable(lead_hours, target_datetime) -> °C added to forecasts
         self.temperature_correction = None
+        # Sager Weathercaster code 0-25 of the current reading (None = no
+        # Sager vote); it votes in the Enhanced ensemble for the next 24 h
+        self.sager_code: int | None = None
 
     @property
     def current_dewpoint(self) -> float | None:
@@ -784,7 +788,10 @@ class HourlyForecastGenerator:
                         current_pressure=issue_pressure,
                         pressure_change=pressure_change,
                         hours_ahead=hour_offset,  # horizon (dry-air check)
-                        source=f"HourlyForecast_h{hour_offset}"
+                        source=f"HourlyForecast_h{hour_offset}",
+                        sager_code=(
+                            self.sager_code if hour_offset <= SAGER_MAX_LEAD_HOURS else None
+                        ),
                     )
 
                     forecast_letter = forecast_code_to_letter(forecast_num)
@@ -1130,6 +1137,7 @@ class HourlyForecastGenerator:
             "condition": self.current_condition or "unknown",
             "zambretti_result": [zambretti_result[0], zambretti_result[1]],
             "negretti_result": negretti_result,
+            "sager_code": self.sager_code,
             # Barometric forecasts from the extrapolated pressure (issue hour →
             # (Zambretti, Negretti)) and the pressure curve of the same model
             "barometric_by_hour": self._barometric_by_hour(

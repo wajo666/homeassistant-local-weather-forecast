@@ -30,6 +30,7 @@ CONF_ENABLE_WEATHER_ENTITY: Final = "enable_weather_entity"
 CONF_ENABLE_EXTENDED_SENSORS: Final = "enable_extended_sensors"
 CONF_FORECAST_INTERVAL: Final = "forecast_interval"
 CONF_FORECAST_MODEL: Final = "forecast_model"  # v3.1.4+ - Which forecast model to use
+CONF_ENABLE_SAGER: Final = "enable_sager"  # v3.2.0+ - Sager Weathercaster (needs wind direction)
 
 # Hemisphere options (v3.1.4+)
 HEMISPHERE_NORTH: Final = "north"  # Northern hemisphere (latitude >= 0)
@@ -54,6 +55,7 @@ DEFAULT_ENABLE_EXTENDED_SENSORS: Final = False
 DEFAULT_FORECAST_INTERVAL: Final = 3  # hours
 DEFAULT_FORECAST_MODEL: Final = FORECAST_MODEL_ENHANCED  # v3.1.4+ - Default to enhanced (best accuracy)
 DEFAULT_HEMISPHERE: Final = HEMISPHERE_NORTH  # v3.1.4+ - Default to northern hemisphere
+DEFAULT_ENABLE_SAGER: Final = True
 
 # Languages (available in UI configuration)
 LANGUAGES: Final = {
