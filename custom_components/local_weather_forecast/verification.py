@@ -541,15 +541,18 @@ class ForecastVerifier:
         return {"samples": n, "brier": round(brier, 4), "active": active}
 
     # ------------------------------------------------------------- analog
-    def _analog(self) -> dict[str, Any]:
-        a = self._station().setdefault("analog", {})
+    def _analog(self, model: str = MOS_DEFAULT_MODEL) -> dict[str, Any]:
+        """Analog statistics against one forecast model (switching models starts anew)."""
+        a = self._model(model).setdefault("analog", {})
         a.setdefault("pending", {})
         a.setdefault("last_record", None)
         a.setdefault("temp", {"n": 0.0, "err_analog": 0.0, "err_model": 0.0})
         a.setdefault("rain", {"n": 0.0, "brier_analog": 0.0, "brier_model": 0.0})
         return a
 
-    def record_analog(self, pairs: list, now: datetime | None = None) -> bool:
+    def record_analog(
+        self, pairs: list, now: datetime | None = None, model: str = MOS_DEFAULT_MODEL
+    ) -> bool:
         """Store analog and model predictions for later hours (once per hour).
 
         pairs: (target ISO hour, lead, model temp, analog temp,
@@ -557,7 +560,7 @@ class ForecastVerifier:
         """
         now = now or dt_util.utcnow()
         hour0 = dt_util.as_utc(now).replace(minute=0, second=0, microsecond=0).isoformat()
-        a = self._analog()
+        a = self._analog(model)
         if a["last_record"] == hour0:
             return False
         for target, lead, model_t, analog_t, model_p, analog_p in pairs:
@@ -568,13 +571,17 @@ class ForecastVerifier:
         self._save()
         return True
 
-    def learn_analog_temp(self, analog_temp: float, model_temp: float, actual: float) -> None:
+    def learn_analog_temp(
+        self, analog_temp: float, model_temp: float, actual: float, model: str = MOS_DEFAULT_MODEL
+    ) -> None:
         """One checked hour with a single analog/model temperature pair."""
-        self._learn_analog_temp_hour(abs(actual - analog_temp), abs(actual - model_temp))
+        self._learn_analog_temp_hour(abs(actual - analog_temp), abs(actual - model_temp), model)
 
-    def _learn_analog_temp_hour(self, err_analog: float, err_model: float) -> None:
+    def _learn_analog_temp_hour(
+        self, err_analog: float, err_model: float, model: str = MOS_DEFAULT_MODEL
+    ) -> None:
         """Mean absolute errors of one checked hour (counts are hours)."""
-        stat = self._analog()["temp"]
+        stat = self._analog(model)["temp"]
         stat["n"] += 1
         stat["err_analog"] += err_analog
         stat["err_model"] += err_model
@@ -582,15 +589,19 @@ class ForecastVerifier:
             for k in ("n", "err_analog", "err_model"):
                 stat[k] /= 2
 
-    def learn_analog_rain(self, analog_prob: float, model_prob: float, rained: bool) -> None:
+    def learn_analog_rain(
+        self, analog_prob: float, model_prob: float, rained: bool, model: str = MOS_DEFAULT_MODEL
+    ) -> None:
         """One checked hour with a single analog/model rain chance pair."""
         outcome = 1.0 if rained else 0.0
         self._learn_analog_rain_hour(
-            (analog_prob / 100 - outcome) ** 2, (model_prob / 100 - outcome) ** 2
+            (analog_prob / 100 - outcome) ** 2, (model_prob / 100 - outcome) ** 2, model
         )
 
-    def _learn_analog_rain_hour(self, brier_analog: float, brier_model: float) -> None:
-        stat = self._analog()["rain"]
+    def _learn_analog_rain_hour(
+        self, brier_analog: float, brier_model: float, model: str = MOS_DEFAULT_MODEL
+    ) -> None:
+        stat = self._analog(model)["rain"]
         stat["n"] += 1
         stat["brier_analog"] += brier_analog
         stat["brier_model"] += brier_model
@@ -598,14 +609,16 @@ class ForecastVerifier:
             for k in ("n", "brier_analog", "brier_model"):
                 stat[k] /= 2
 
-    def verify_analog(self, measured_temp: float, now: datetime | None = None) -> int:
+    def verify_analog(
+        self, measured_temp: float, now: datetime | None = None, model: str = MOS_DEFAULT_MODEL
+    ) -> int:
         """Compare analog and model temperatures for this hour with the measurement.
 
         All pairs made for the hour count as one checked hour (their mean
         errors). Returns the number of pairs checked.
         """
         now = dt_util.as_utc(now or dt_util.utcnow())
-        pending = self._analog()["pending"]
+        pending = self._analog(model)["pending"]
         err_analog = err_model = 0.0
         verified = 0
         for key in list(pending):
@@ -630,14 +643,16 @@ class ForecastVerifier:
                 entry.append("t")  # temperature verified
                 verified += 1
         if verified:
-            self._learn_analog_temp_hour(err_analog / verified, err_model / verified)
+            self._learn_analog_temp_hour(err_analog / verified, err_model / verified, model)
             self._save()
         return verified
 
-    def verify_analog_rain(self, hour_start: datetime, rained: bool | None) -> int:
+    def verify_analog_rain(
+        self, hour_start: datetime, rained: bool | None, model: str = MOS_DEFAULT_MODEL
+    ) -> int:
         """Verify the analog and model rain chances made for the hour starting at hour_start."""
         key = dt_util.as_utc(hour_start).replace(minute=0, second=0, microsecond=0).isoformat()
-        entries = self._analog()["pending"].pop(key, [])
+        entries = self._analog(model)["pending"].pop(key, [])
         if rained is None:
             if entries:
                 self._save()
@@ -653,14 +668,14 @@ class ForecastVerifier:
             brier_model += (float(model_p) / 100 - outcome) ** 2
             verified += 1
         if verified:
-            self._learn_analog_rain_hour(brier_analog / verified, brier_model / verified)
+            self._learn_analog_rain_hour(brier_analog / verified, brier_model / verified, model)
         if entries:
             self._save()
         return verified
 
-    def analog_weights(self) -> tuple[float, float]:
+    def analog_weights(self, model: str = MOS_DEFAULT_MODEL) -> tuple[float, float]:
         """(rain weight, temperature weight) of the analog in the forecast."""
-        a = self._analog()
+        a = self._analog(model)
         rain, temp = a["rain"], a["temp"]
         w_rain = ANALOG_WEIGHT if (
             rain["n"] >= ANALOG_MIN_SAMPLES and rain["brier_analog"] < rain["brier_model"]
@@ -670,8 +685,8 @@ class ForecastVerifier:
         ) else 0.0
         return w_rain, w_temp
 
-    def analog_summary(self) -> dict[str, Any]:
-        a = self._analog()
+    def analog_summary(self, model: str = MOS_DEFAULT_MODEL) -> dict[str, Any]:
+        a = self._analog(model)
         temp, rain = a["temp"], a["rain"]
 
         def _mean(total: float, n: float) -> float | None:

@@ -459,7 +459,8 @@ rules do not.
   the main forecast. The analog gets 50 % weight in the next 24 hours only
   after 100 checked hours *and* a smaller error than the current forecast
   for the same hours (temperature: mean absolute error, rain: Brier score;
-  all forecasts made for one hour count as one checked hour).
+  all forecasts made for one hour count as one checked hour). This is kept
+  per forecast model, so after switching the model the analog starts again.
   Temperature and rain are judged separately. Until then it only learns.
 - **Off:** `enable_analog` in **Configure**. Needs the weather entity.
 

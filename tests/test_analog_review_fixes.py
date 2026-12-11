@@ -173,3 +173,109 @@ class TestAnalogAfterStart:
             await w._async_initial_analog(NOW)
         assert w._analog == "analog"
         w.hass.async_add_executor_job.assert_awaited_once()
+
+
+# ---------------------------------------------------------------------------
+# Deferred minors of the 3.3.0 review
+# ---------------------------------------------------------------------------
+
+
+class TestStoreOffLoop:
+    def test_store_serializes_outside_event_loop(self):
+        with patch("custom_components.local_weather_forecast.station_log.Store") as store:
+            StationLog(MagicMock(), "e")
+        assert store.call_args.kwargs.get("serialize_in_event_loop") is False
+
+    def test_saved_data_is_a_snapshot(self):
+        """The data function runs in a worker thread: later records must not leak in."""
+        log = _log()
+        log.record(HourRecord(t=NOW.replace(minute=0).isoformat(), p=1013.0))
+        data_func = log._store.async_delay_save.call_args[0][0]
+        log.record(HourRecord(t=(NOW + timedelta(hours=1)).replace(minute=0).isoformat(), p=1014.0))
+        assert len(data_func()["records"]) == 1
+
+
+class TestDaysCached:
+    def test_days_is_cheap_and_correct(self):
+        from custom_components.local_weather_forecast.station_log import MAX_RECORDS
+
+        log = _log()
+        base = datetime(2025, 1, 1, tzinfo=timezone.utc)
+        log._add_many([HourRecord(t=(base + timedelta(hours=h)).isoformat(), p=1013.0) for h in range(MAX_RECORDS)])
+        assert log.days() == MAX_RECORDS // 24
+        start = time.perf_counter()
+        for _ in range(2000):
+            log.days()
+        assert time.perf_counter() - start < 0.2
+        # trimming the oldest day keeps the count right
+        for h in range(24):
+            log.record(HourRecord(t=(base + timedelta(hours=MAX_RECORDS + h)).isoformat(), p=1013.0))
+        assert log.days() == MAX_RECORDS // 24
+
+
+class TestAnalogStatsPerModel:
+    def test_weights_learned_for_one_model_do_not_carry_over(self):
+        v = _verifier()
+        for _ in range(150):
+            v.learn_analog_temp(analog_temp=10.0, model_temp=12.0, actual=10.0, model="zambretti")
+        assert v.analog_weights("zambretti") == (0.0, 0.5)
+        assert v.analog_weights("enhanced") == (0.0, 0.0)
+        assert v.analog_summary("enhanced")["temperature_samples"] == 0
+
+    def test_pending_pairs_per_model(self):
+        v = _verifier()
+        issue = datetime(2026, 6, 1, 6, tzinfo=timezone.utc)
+        target = datetime(2026, 6, 1, 9, tzinfo=timezone.utc)
+        v.record_analog([(target.isoformat(), 3, 12.0, 10.0, 80.0, 20.0)], now=issue, model="zambretti")
+        assert v.verify_analog(10.0, now=target, model="enhanced") == 0
+        assert v.verify_analog(10.0, now=target, model="zambretti") == 1
+
+
+class TestHourlyOrderEndToEnd:
+    """The real hourly sequence: forecasts made at hour H are verified at H+L."""
+
+    async def test_analog_pairs_verified_at_their_hour(self):
+        from custom_components.local_weather_forecast.weather import LocalWeatherForecastWeather
+        from custom_components.local_weather_forecast import weather as weather_mod
+
+        w = TestAnalogGuard._weather(None)
+        w._verifier = _verifier()
+        w._entry = SimpleNamespace(entry_id="e", data={"rain_rate_sensor": "sensor.r"}, options={})
+        w._station_log = _log()
+        w._wet_hours = set()
+        w._analog = None
+        w.hass.async_add_executor_job = AsyncMock(return_value=None)
+        clock = {"now": datetime(2026, 6, 1, 6, 2, tzinfo=timezone.utc)}
+
+        def _generate(_self, hours):
+            hour0 = clock["now"].replace(minute=0)
+            pairs = [((hour0 + timedelta(hours=lead)).isoformat(), lead, 12.0, 10.0, 80.0, 20.0)
+                     for lead in range(1, 25)]
+            forecasts = [{"datetime": (hour0 + timedelta(hours=lead)).isoformat(), "temperature": 12.0,
+                          "precipitation_probability": 80} for lead in range(1, 25)]
+            return forecasts, SimpleNamespace(analog_pairs=pairs)
+
+        with patch.object(weather_mod.dt_util, "utcnow", side_effect=lambda: clock["now"]), \
+             patch.object(LocalWeatherForecastWeather, "native_temperature", new_callable=PropertyMock, return_value=10.0), \
+             patch.object(LocalWeatherForecastWeather, "native_pressure", new_callable=PropertyMock, return_value=1013.0), \
+             patch.object(LocalWeatherForecastWeather, "humidity", new_callable=PropertyMock, return_value=None), \
+             patch.object(LocalWeatherForecastWeather, "wind_bearing", new_callable=PropertyMock, return_value=None), \
+             patch.object(LocalWeatherForecastWeather, "cloud_coverage", new_callable=PropertyMock, return_value=None), \
+             patch.object(LocalWeatherForecastWeather, "_rain_sensor_ok", return_value=True), \
+             patch.object(LocalWeatherForecastWeather, "_current_rain_rate", return_value=0.0), \
+             patch.object(LocalWeatherForecastWeather, "_read_float_state", return_value=None), \
+             patch.object(LocalWeatherForecastWeather, "_async_refresh_station_climate", AsyncMock()), \
+             patch.object(LocalWeatherForecastWeather, "_mos_inputs", return_value=None), \
+             patch.object(LocalWeatherForecastWeather, "_generate_hourly_with_generator", _generate):
+            for _ in range(4):
+                await w._async_hourly_verification()
+                clock["now"] += timedelta(hours=1)
+
+        summary = w._verifier.analog_summary("enhanced")
+        # hours 07, 08, 09 checked (06 had no earlier forecast)
+        assert summary["temperature_samples"] == 3
+        assert summary["temperature_mae_analog"] == 0.0
+        assert summary["temperature_mae_model"] == 2.0
+        # rain of hours 06-07 and 07-08 judged at 08:02 and 09:02 (06-07 had no forecast)
+        assert summary["rain_samples"] == 2
+        assert len(w._station_log.records()) == 4

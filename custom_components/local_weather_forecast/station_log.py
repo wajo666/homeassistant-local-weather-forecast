@@ -11,6 +11,7 @@ stays None - in particular rain is None without a rain sensor, never "dry".
 """
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import astuple, dataclass
 from datetime import datetime, timedelta, timezone
 import logging
@@ -74,10 +75,12 @@ class StationLog:
     def __init__(self, hass: Any, entry_id: str) -> None:
         self.hass = hass
         self._store: Store[dict[str, Any]] = Store(
-            hass, STORAGE_VERSION, f"{DOMAIN}.{entry_id}.station_log"
+            hass, STORAGE_VERSION, f"{DOMAIN}.{entry_id}.station_log",
+            serialize_in_event_loop=False,
         )
         self._records: list[HourRecord] = []
         self._index: dict[str, int] = {}
+        self._day_counts: Counter[str] = Counter()
 
     async def async_load(self) -> None:
         """Load the stored records (garbage rows are skipped)."""
@@ -95,23 +98,36 @@ class StationLog:
             if rec.t not in self._index:
                 self._index[rec.t] = len(self._records)
                 self._records.append(rec)
-
-    def _data(self) -> dict[str, Any]:
-        return {"records": [list(astuple(r)) for r in self._records]}
+        self._day_counts = Counter(r.t[:10] for r in self._records)
 
     def _save(self) -> None:
-        self._store.async_delay_save(self._data, SAVE_DELAY)
+        # The data function runs in a worker thread: hand it a snapshot
+        snapshot = tuple(self._records)
+        self._store.async_delay_save(
+            lambda: {"records": [list(astuple(r)) for r in snapshot]}, SAVE_DELAY
+        )
+
+    def _trim(self) -> bool:
+        excess = len(self._records) - MAX_RECORDS
+        if excess <= 0:
+            return False
+        for r in self._records[:excess]:
+            day = r.t[:10]
+            self._day_counts[day] -= 1
+            if self._day_counts[day] <= 0:
+                del self._day_counts[day]
+        del self._records[:excess]
+        return True
 
     def _add(self, rec: HourRecord) -> bool:
         if rec.t in self._index:
             return False
         in_order = not self._records or rec.t > self._records[-1].t
         self._records.append(rec)
+        self._day_counts[rec.t[:10]] += 1
         if not in_order:
             self._records.sort(key=lambda r: r.t)
-        trimmed = len(self._records) > MAX_RECORDS
-        if trimmed:
-            del self._records[: len(self._records) - MAX_RECORDS]
+        trimmed = self._trim()
         if in_order and not trimmed:
             self._index[rec.t] = len(self._records) - 1
         else:
@@ -129,9 +145,9 @@ class StationLog:
         if not new:
             return 0
         self._records.extend(new)
+        self._day_counts.update(r.t[:10] for r in new)
         self._records.sort(key=lambda r: r.t)
-        if len(self._records) > MAX_RECORDS:
-            del self._records[: len(self._records) - MAX_RECORDS]
+        self._trim()
         self._index = {r.t: i for i, r in enumerate(self._records)}
         return len(new)
 
@@ -151,7 +167,7 @@ class StationLog:
 
     def days(self) -> int:
         """Number of calendar days (UTC) with at least one record."""
-        return len({r.t[:10] for r in self._records})
+        return len(self._day_counts)
 
     # ------------------------------------------------------------- import
     async def async_import_statistics(

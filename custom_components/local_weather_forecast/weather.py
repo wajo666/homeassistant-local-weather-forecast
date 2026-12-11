@@ -2143,7 +2143,7 @@ class LocalWeatherForecastWeather(WeatherEntity):
         if self._analog is not None:
             hourly_gen.analog = self._analog
             if self._verifier is not None:
-                w_rain, w_temp = self._verifier.analog_weights()
+                w_rain, w_temp = self._verifier.analog_weights(forecast_model)
                 if not self._get_config(CONF_RAIN_RATE_SENSOR):
                     w_rain = 0.0
                 hourly_gen.analog_weights = (w_rain, w_temp)
@@ -2195,14 +2195,7 @@ class LocalWeatherForecastWeather(WeatherEntity):
 
     def _generate_advanced_hourly_forecast(self, hours: int = 24) -> list[Forecast] | None:
         """Generate the hourly forecast."""
-        try:
-            hourly_gen = self._create_hourly_generator()
-            if hourly_gen is None:
-                return None
-            return hourly_gen.generate(hours_count=hours, interval_hours=1)  # type: ignore[return-value]
-        except Exception as e:  # noqa: BLE001
-            _LOGGER.error("Error generating advanced hourly forecast: %s", e, exc_info=True)
-            return None
+        return self._generate_hourly_with_generator(hours)[0]  # type: ignore[return-value]
 
     # ------------------------------------------------------------------
     # Forecast verification (learning) and station climatology
@@ -2274,10 +2267,11 @@ class LocalWeatherForecastWeather(WeatherEntity):
             return
         log.record(rec)
         if self._verifier is not None:
+            model = self._forecast_model()
             if measured is not None:
-                self._verifier.verify_analog(measured, now)
+                self._verifier.verify_analog(measured, now, model=model)
             previous = dt_util.as_utc(now).replace(minute=0, second=0, microsecond=0) - timedelta(hours=1)
-            self._verifier.verify_analog_rain(previous, self._hour_wet(previous))
+            self._verifier.verify_analog_rain(previous, self._hour_wet(previous), model=model)
         self._analog = await self.hass.async_add_executor_job(find_analogs, log.records(), rec)
 
     async def _async_initial_analog(self, now: datetime) -> None:
@@ -2327,10 +2321,11 @@ class LocalWeatherForecastWeather(WeatherEntity):
         }
         w_rain = w_temp = 0.0
         if self._verifier is not None:
-            w_rain, w_temp = self._verifier.analog_weights()
+            model = self._forecast_model()
+            w_rain, w_temp = self._verifier.analog_weights(model)
             if not self._get_config(CONF_RAIN_RATE_SENSOR):
                 w_rain = 0.0
-            summary = self._verifier.analog_summary()
+            summary = self._verifier.analog_summary(model)
             attrs["analog_verification_samples"] = summary["temperature_samples"]
         attrs["analog_rain_weight"] = w_rain
         attrs["analog_temperature_weight"] = w_temp
@@ -2448,7 +2443,7 @@ class LocalWeatherForecastWeather(WeatherEntity):
         if forecasts:
             self._verifier.record(model, forecasts, mos_inputs=self._mos_inputs())
             if hourly_gen is not None and hourly_gen.analog_pairs:
-                self._verifier.record_analog(hourly_gen.analog_pairs)
+                self._verifier.record_analog(hourly_gen.analog_pairs, model=model)
 
     async def _async_refresh_station_climate(self) -> None:
         """Mean daily max/min of the station's last 14 days (recorder statistics).
