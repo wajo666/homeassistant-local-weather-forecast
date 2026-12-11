@@ -15,5 +15,5 @@
   "issue_tracker": "https://github.com/wajo666/homeassistant-local-weather-forecast/issues",
   "requirements": [],
   "single_config_entry": true,
-  "version": "3.1.31"
+  "version": "3.2.0"
 }

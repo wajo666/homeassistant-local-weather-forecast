@@ -46,7 +46,7 @@ Get 3-day weather forecasts using only your local sensors. No cloud services, no
 ### Optional (Enhanced Features)
 - ☀️ **Solar Radiation Sensor** (W/m² or lux) - Real-time cloud detection (if the sensor publishes a measured `cloud_coverage` attribute, that value is used; otherwise the cloud cover is estimated from the radiation)
 - 🌧️ **Rain Sensor** - Definitive precipitation detection
-- 💨 **Wind Speed + Direction** - Wind correction of the Zambretti / Negretti forecasts, `windy` condition, fog and night cooling
+- 💨 **Wind Speed + Direction** - Wind correction of the Zambretti / Negretti forecasts, `windy` condition, fog and night cooling; the wind direction also enables the **Sager Weathercaster** model
 - 💨 **Wind Gust** - `windy` condition (gusts ≥ 17.2 m/s) and hail conditions
 
 ### Supported Units (Auto-Converted)
@@ -320,7 +320,7 @@ the scale give the end of the scale ("Exceptional weather" for Negretti).
 | 0 | The observed current condition |
 | 1–3 | Nowcast: current condition moved gradually with the pressure tendency (Met Office terms: rising/falling 1.6–3.5 hPa, quickly 3.6–6, very rapidly >6 hPa per 3 h) |
 | 4–6 | Linear blend from the nowcast to the barometric forecast |
-| 7+ | Mean of Zambretti and Negretti & Zambra (equal weights — neither has been shown to be better) |
+| 7+ | Mean of Zambretti and Negretti & Zambra, plus Sager up to hour 24 when it runs (equal weights — none has been shown to be better) |
 
 A barometric forecast covers about the next 12 hours, so the forecast for
 hour *h* uses the pressure reading predicted for *h − 12* (the measured
@@ -328,6 +328,35 @@ pressure trend continues with damping and levels off — learned from your
 station's own pressure history once enough data exists). Rain codes are capped to
 "Fairly fine" for the first 6 hours only when the air is clearly too dry
 (cloud cover < 25 % and RH < 50 %, or RH < 35 % without a cloud measurement).
+
+### Sager Weathercaster
+
+The Sager Weathercaster (Raymond M. Sager, 1942) forecasts the next 12–24 hours
+from the wind direction and its change over 6 hours, the sea-level pressure and
+its 6-hour change, and the sky. It is used only when a **wind direction sensor**
+is configured and the **Sager Weathercaster** option is on (default on).
+
+| Input | Source | Without it |
+|-------|--------|------------|
+| Sea-level pressure + 6 h change | Pressure sensor (from Recorder history after a restart) | Sager waits until 5 h of readings exist (`sager_status: warming_up`) |
+| Wind direction + 6 h change | Wind direction sensor | Sager is not used (`no_wind_direction`) |
+| Calm (no wind) | Wind speed sensor (< 0.3 m/s) | Wind is never treated as calm |
+| Sky | Rain sensor (raining) → measured cloud cover (solar sensor) → weather entity condition → rough sky from pressure | — |
+
+Sager's forecast letter (A–Y) is mapped to the same 0–25 forecast code as the
+other models. In **Enhanced** it is a third vote next to Zambretti and Negretti
+& Zambra for hours 4–24 (equal weights, mean of the three codes); hours 0–3 stay
+the observed condition and nowcast, and after 24 hours Sager does not vote.
+It can also be selected as its own **forecast model** (`sager`): the forecast
+then uses Sager's code for the next 24 hours and the Zambretti + Negretti mean
+when Sager has no forecast (warming up, missing table entry) and after 24 hours.
+The precipitation probability sensor uses the Zambretti + Negretti values for
+the Sager model (Sager gives no rain probability).
+
+The Sager table (`sager_table.py`) comes from the
+[openHAB Sager Weathercaster binding](https://github.com/openhab/openhab-addons/tree/main/bundles/org.openhab.binding.sagercaster)
+and is licensed under the Eclipse Public License 2.0
+([LICENSES/EPL-2.0.txt](LICENSES/EPL-2.0.txt)); the rest of the code is MIT.
 
 A barometer cannot forecast thunderstorms (they need convection), so the
 "stormy" forecasts are shown as heavy rain (`pouring`); `lightning-rainy`
@@ -456,6 +485,14 @@ Go to **Settings** → **Integrations** → **Local Weather Forecast** → **Con
 - Hemisphere
 - Language of the forecast texts
 - Enable/disable the weather entity
+- Sager Weathercaster on/off (`enable_sager`, default on; needs a wind direction sensor)
+
+| Forecast model | Uses |
+|----------------|------|
+| `enhanced` (default) | Observed condition, nowcast, then the mean of Zambretti, Negretti & Zambra and (hours 4–24, when running) Sager |
+| `zambretti` | Zambretti only |
+| `negretti` | Negretti & Zambra only |
+| `sager` | Sager for 24 hours, else the Zambretti + Negretti mean (needs a wind direction sensor and `enable_sager`) |
 
 ---
 
@@ -480,6 +517,17 @@ Go to **Settings** → **Integrations** → **Local Weather Forecast** → **Con
 | `sensor.local_forecast_temperaturechange` | 1-hour temperature trend (°C) |
 | `sensor.local_forecast_zambretti_detail` | Zambretti forecast details |
 | `sensor.local_forecast_neg_zam_detail` | Negretti-Zambra forecast details |
+| `sensor.local_forecast_sager_detail` | Sager forecast text; attributes `letter`, `code`, `wind_forecast`, `status`, `sky_source` (only while `enable_sager` is on) |
+
+**Sager attributes** on `sensor.local_forecast_enhanced` and the weather entity:
+
+| Attribute | Meaning |
+|-----------|---------|
+| `forecast_sager` | `[text, code, letter]`, or `null` when Sager has no forecast |
+| `sager_status` | `ok`, `warming_up` (less than 5 h of readings), `no_wind_direction`, `no_sky`, `no_forecast` (no table entry), `disabled` |
+| `sager_sky_source` | `rain_sensor`, `solar`, `condition`, `pressure` or `none` |
+| `sager_wind_forecast` | Expected wind, e.g. `SW-W 6 Bft` (Beaufort only where Sager or the current wind gives it) |
+| `models_used` | Models that made the shown forecast, e.g. `["zambretti", "negretti", "sager"]` |
 
 > **Note:** Only one Local Weather Forecast instance can be configured.
 > Entities can be renamed in the UI; the integration follows the new entity IDs.
@@ -596,12 +644,17 @@ logger:
 
 MIT License - See [LICENSE](LICENSE) file
 
+Exception: `custom_components/local_weather_forecast/sager_table.py` (Sager
+Weathercaster table from openHAB) is under the Eclipse Public License 2.0 —
+see [LICENSES/EPL-2.0.txt](LICENSES/EPL-2.0.txt).
+
 ---
 
 ## 🙏 Credits
 
 - Original inspiration: [@HAuser1234](https://github.com/HAuser1234)
 - Zambretti forecaster: Negretti & Zambra (1915); slide-rule algorithm after beteljuice
+- Sager Weathercaster: Raymond M. Sager (1942); table from the openHAB project (EPL-2.0)
 - Modern implementation: [@wajo666](https://github.com/wajo666)
 
 ---
