@@ -2129,7 +2129,10 @@ class LocalWeatherForecastWeather(WeatherEntity):
             hourly_gen = self._create_hourly_generator()
             if hourly_gen is None:
                 return None, None
-            return hourly_gen.generate(hours_count=hours, interval_hours=1), hourly_gen
+            forecasts = hourly_gen.generate(hours_count=hours, interval_hours=1)
+            # The barometric models include hour `hours`, Enhanced stops one
+            # hour earlier: show the same hours for every model
+            return (forecasts[:hours] if forecasts else forecasts), hourly_gen
         except Exception as e:  # noqa: BLE001
             _LOGGER.error("Error generating advanced hourly forecast: %s", e, exc_info=True)
             return None, None

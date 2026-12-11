@@ -287,13 +287,35 @@ class ForecastVerifier:
 
     # -------------------------------------------------------------- correction
     def correction(self, model: str, lead_hours: int, target: datetime) -> float:
-        """Learned correction (°C) to ADD to a raw forecast temperature."""
-        bucket = lead_bucket(int(lead_hours))
-        if bucket is None:
+        """Learned correction (°C) to ADD to a raw forecast temperature.
+
+        Each lead bucket stands for its middle lead time; between two bucket
+        middles the correction is interpolated, so it does not step at the
+        bucket edges (3/4, 6/7, 12/13 h).
+        """
+        lead = int(lead_hours)
+        if lead_bucket(lead) is None:
             return 0.0
-        stat = self._model(model)["bias"].get(f"{bucket}|{dt_util.as_local(target).hour}")
+        hour = dt_util.as_local(target).hour
+        mids = [(low + high) / 2.0 for low, high in LEAD_BUCKETS]
+        values = [self._bucket_correction(model, f"{low}-{high}", hour) for low, high in LEAD_BUCKETS]
+        if lead <= mids[0]:
+            return values[0] or 0.0
+        for i in range(1, len(mids)):
+            if lead <= mids[i]:
+                low, high = values[i - 1], values[i]
+                if low is None or high is None:
+                    # A bucket not learned yet does not pull the other to 0
+                    return (high if low is None else low) or 0.0
+                w = (lead - mids[i - 1]) / (mids[i] - mids[i - 1])
+                return (1.0 - w) * low + w * high
+        return values[-1] or 0.0
+
+    def _bucket_correction(self, model: str, bucket: str, local_hour: int) -> float | None:
+        """Shrunk mean error of one lead bucket and local hour (None = not learned yet)."""
+        stat = self._model(model)["bias"].get(f"{bucket}|{local_hour}")
         if not stat or stat["n"] < MIN_SAMPLES:
-            return 0.0
+            return None
         corr = stat["mean"] * stat["n"] / (stat["n"] + SHRINK)
         return max(-MAX_CORRECTION, min(MAX_CORRECTION, corr))
 

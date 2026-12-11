@@ -23,6 +23,10 @@ import math
 FALLBACK_LATITUDE = 45.0
 FALLBACK_LONGITUDE = 0.0
 
+# Hours from sunrise to the temperature minimum (the morning rise starts
+# slowly while the low sun warms the ground first)
+MIN_TEMP_LAG_H = 0.0
+
 # Parton-Logan night decay coefficient for screen-level air temperature
 NIGHT_DECAY_B = 2.2
 
@@ -151,15 +155,17 @@ def diurnal_position(utc_hour: float, latitude: float, longitude: float, doy: in
         # Polar day: smooth cosine with the maximum after solar noon
         return 0.5 + 0.5 * math.cos(2 * math.pi * (s - (12.0 + a)) / 24.0)
 
-    sunrise = 12.0 - d / 2.0
+    lag = max(0.0, min(MIN_TEMP_LAG_H, d / 3.0))
+    t_min = 12.0 - d / 2.0 + lag  # time of the minimum (solar time)
     sunset = 12.0 + d / 2.0
-    if sunrise <= s <= sunset:
-        m = s - sunrise
-        return max(0.0, math.sin(math.pi * m / (d + 2 * a)))
+    day = d - lag  # minimum -> sunset
+    if t_min <= s <= sunset:
+        m = s - t_min
+        return max(0.0, math.sin(math.pi * m / (day + 2 * a)))
 
-    night_length = 24.0 - d
+    night_length = 24.0 - day
     n = (s - sunset) % 24.0  # hours since sunset
-    p_set = math.sin(math.pi * d / (d + 2 * a))
+    p_set = math.sin(math.pi * day / (day + 2 * a))
     b = NIGHT_DECAY_B
     decay = (math.exp(-b * n / night_length) - math.exp(-b)) / (1.0 - math.exp(-b))
     return max(0.0, p_set * decay)

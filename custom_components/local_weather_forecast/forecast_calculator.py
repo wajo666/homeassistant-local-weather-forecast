@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 import logging
+import math
 from typing import TypedDict
 
 from homeassistant.core import HomeAssistant
@@ -428,6 +429,38 @@ def get_wind_dir_text(wind_direction: int) -> str:
         return "W"
 
 
+def _shift_temperature(forecast: dict, shift: float) -> None:
+    """Move a forecast hour's temperature by `shift` °C, keeping it consistent.
+
+    Apparent temperature moves with it. The moisture (dew point) stays: the
+    relative humidity is recomputed for the new temperature, and when the air
+    is cooled below its dew point the dew point follows (saturated, 100 %).
+    """
+    raw = forecast.get("temperature")
+    if raw is None or not shift:
+        return
+    temp = round(raw + shift, 1)
+    forecast["temperature"] = temp
+    if "native_temperature" in forecast:
+        forecast["native_temperature"] = temp
+    for key in ("apparent_temperature", "native_apparent_temp"):
+        if forecast.get(key) is not None:
+            forecast[key] = round(forecast[key] + shift, 1)
+    dew = forecast.get("dew_point")
+    if dew is None or forecast.get("humidity") is None:
+        return
+    dew = min(float(dew), temp)
+    forecast["dew_point"] = round(dew, 1)
+    forecast["humidity"] = round(relative_humidity(temp, dew), 1)
+
+
+def relative_humidity(temperature: float, dew_point: float) -> float:
+    """Relative humidity (%) from temperature and dew point (Magnus, WMO constants)."""
+    def _vapour(t: float) -> float:
+        return math.exp(17.62 * t / (243.12 + t))
+    return max(0.0, min(100.0, 100.0 * _vapour(dew_point) / _vapour(temperature)))
+
+
 class HourlyForecastGenerator:
     """Generate hourly weather forecasts using advanced models."""
 
@@ -561,14 +594,8 @@ class HourlyForecastGenerator:
 
             if w_temp and model_t is not None and analog_t is not None:
                 blended = round((1 - w_temp) * model_t + w_temp * analog_t, 1)
-                shift = blended - model_t
                 f.setdefault("raw_temperature", model_t)
-                f["temperature"] = blended
-                if "native_temperature" in f:
-                    f["native_temperature"] = blended
-                for key in ("apparent_temperature", "native_apparent_temp"):
-                    if f.get(key) is not None:
-                        f[key] = round(f[key] + shift, 1)
+                _shift_temperature(f, blended - model_t)
             if w_rain and model_p is not None and analog_p is not None:
                 f.setdefault("raw_precipitation_probability", model_p)
                 f["precipitation_probability"] = int(round((1 - w_rain) * model_p + w_rain * analog_p))
@@ -600,12 +627,7 @@ class HourlyForecastGenerator:
             if raw is None:
                 continue
             f["raw_temperature"] = raw
-            f["temperature"] = round(raw + corr, 1)
-            if "native_temperature" in f:
-                f["native_temperature"] = f["temperature"]
-            for key in ("apparent_temperature", "native_apparent_temp"):
-                if f.get(key) is not None:
-                    f[key] = round(f[key] + corr, 1)
+            _shift_temperature(f, corr)
 
     def _hemisphere(self) -> str:
         """Station hemisphere ("north"/"south"), from the temperature model inputs."""
@@ -646,6 +668,7 @@ class HourlyForecastGenerator:
         # Align forecast points to full hours; hour 0 is the current hour.
         now = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
         rain_calc = RainProbabilityCalculator()
+        previous_temp = None  # unrounded, keeps the curve continuous
 
         for hour_offset in range(0, hours_count + 1, interval_hours):
             future_time = now + timedelta(hours=hour_offset)
@@ -808,10 +831,13 @@ class HourlyForecastGenerator:
             # v3.1.12: Calculate temperature using weather-aware model
             # NOW available for ALL forecast models (Zambretti/Negretti/Enhanced)
             # ═══════════════════════════════════════════════════════════════
-            from .combined_model import calculate_weather_aware_temperature
-            
-            future_temp = calculate_weather_aware_temperature(
-                hour=hour_offset,
+            from .combined_model import continue_temperature
+
+            previous_temp = continue_temperature(
+                previous_temp,
+                hour_offset,
+                interval_hours,
+                precise=True,
                 current_temp=self.temperature_model.current_temp,
                 temp_trend=self.temperature_model.change_rate_1h,
                 forecast_code=forecast_num if forecast_num is not None else 13,  # Use selected forecast code
@@ -824,6 +850,7 @@ class HourlyForecastGenerator:
                 wind_speed=self.wind_speed,
                 dewpoint=self.current_dewpoint,
             )
+            future_temp = round(previous_temp, 1)
             
             _LOGGER.debug(
                 f"🌡️ {self.forecast_model} h{hour_offset}: {future_temp:.1f}°C "

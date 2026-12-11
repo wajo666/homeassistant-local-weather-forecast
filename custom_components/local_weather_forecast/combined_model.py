@@ -16,9 +16,19 @@ from __future__ import annotations
 
 import logging
 import math
+from typing import Any
 from datetime import datetime, timedelta, timezone
 
 from . import solar
+
+# Time constant (h) of the cooling under rain/showers/storm forecast codes
+WEATHER_COOLING_TAU_H = 3.0
+# Scale of the cooling trend of the unsettled/wet forecast codes (11-25)
+WET_TREND_SCALE = 1.0
+# Precipitation cools the air towards the wet-bulb temperature; share of the
+# wet-bulb depression reached under showers / rain / storm codes
+RAIN_COOLING_SHARE = {16: 0.5, 18: 0.8, 22: 1.0}
+RAIN_COOLING_WET_BULB = False
 from .sager import SAGER_MAX_LEAD_HOURS
 
 _LOGGER = logging.getLogger(__name__)
@@ -241,6 +251,7 @@ def generate_enhanced_hourly_forecast(
 
     forecasts = []
     start_time = weather_data.get("start_time")
+    previous_temp = None  # unrounded, keeps the curve continuous
 
     for hour in range(hours + 1):
         if hour == 0:
@@ -404,23 +415,28 @@ def generate_enhanced_hourly_forecast(
             "condition": forecast_text,
             "condition_code": forecast_code,
             "confidence": confidence,
-            "temperature": calculate_weather_aware_temperature(
-                hour=hour,
-                current_temp=weather_data.get("temperature", 15.0),
-                temp_trend=weather_data.get("temperature_trend", 0.0),
-                forecast_code=forecast_code,
-                current_hour=start_time.hour if start_time else datetime.now(timezone.utc).hour,
-                latitude=weather_data.get("latitude", solar.FALLBACK_LATITUDE),
-                longitude=weather_data.get("longitude", solar.FALLBACK_LONGITUDE),
-                humidity=weather_data.get("humidity"),
-                cloud_cover=weather_data.get("cloud_cover"),
-                solar_radiation=weather_data.get("solar_radiation"),
-                current_month=start_time.month if start_time else None,
-                wind_speed=weather_data.get("wind_speed"),
-                dewpoint=weather_data.get("dewpoint"),
-            ),
-            "pressure": _pressure_at(weather_data, hour),
+            "temperature": None,
         }
+        previous_temp = continue_temperature(
+            previous_temp,
+            hour,
+            1,
+            precise=True,
+            current_temp=weather_data.get("temperature", 15.0),
+            temp_trend=weather_data.get("temperature_trend", 0.0),
+            forecast_code=forecast_code,
+            current_hour=start_time.hour if start_time else datetime.now(timezone.utc).hour,
+            latitude=weather_data.get("latitude", solar.FALLBACK_LATITUDE),
+            longitude=weather_data.get("longitude", solar.FALLBACK_LONGITUDE),
+            humidity=weather_data.get("humidity"),
+            cloud_cover=weather_data.get("cloud_cover"),
+            solar_radiation=weather_data.get("solar_radiation"),
+            current_month=start_time.month if start_time else None,
+            wind_speed=weather_data.get("wind_speed"),
+            dewpoint=weather_data.get("dewpoint"),
+        )
+        forecast_dict["temperature"] = round(previous_temp, 1)
+        forecast_dict["pressure"] = _pressure_at(weather_data, hour)
 
         forecasts.append(forecast_dict)
 
@@ -489,6 +505,7 @@ def calculate_weather_aware_temperature(
     wind_speed: float | None = None,
     elevation: float | None = None,
     dewpoint: float | None = None,
+    precise: bool = False,
 ) -> float:
     """Calculate temperature with weather-aware adjustments.
 
@@ -524,6 +541,7 @@ def calculate_weather_aware_temperature(
         elevation: Ignored (kept for backward compatibility). The measured
             temperature already includes the station elevation.
         dewpoint: Current dew point in °C (optional, limits night cooling)
+        precise: Return the unrounded value (for continue_temperature)
 
     Returns:
         Predicted temperature in °C
@@ -540,6 +558,8 @@ def calculate_weather_aware_temperature(
 
     # Forecast direction (improving/worsening) affects temperature trend
     forecast_bias = _get_forecast_temperature_bias(forecast_code)
+    if forecast_bias < 0:
+        forecast_bias *= WET_TREND_SCALE
     if forecast_bias > 0:
         # Fine weather warms only when the sun is strong enough to beat the
         # night-time radiative loss. With a low winter sun a clear anticyclone
@@ -651,6 +671,11 @@ def calculate_weather_aware_temperature(
         solar_radiation=solar_radiation,
         cloud_cover=cloud_cover
     ))
+    if RAIN_COOLING_WET_BULB and forecast_code >= 16 and isinstance(humidity, (int, float)):
+        weather_adjustment = _rain_cooling(forecast_code, current_temp, humidity)
+    # Rain cooling sets in over a few hours (evaporation, cold outflow), not
+    # as a step in the first forecast hour
+    weather_adjustment *= 1.0 - math.exp(-hour / WEATHER_COOLING_TAU_H)
 
     # NOTE: No lapse-rate (elevation) correction here. current_temp is
     # measured at the station, so it already reflects the station elevation;
@@ -692,8 +717,52 @@ def calculate_weather_aware_temperature(
     # Apply absolute limits
     predicted = max(-40.0, min(50.0, predicted))
 
+    return predicted if precise else round(predicted, 1)
 
-    return round(predicted, 1)
+
+def _rain_cooling(forecast_code: int, temperature: float, humidity: float) -> float:
+    """Cooling (°C, <= 0) of the air by precipitation: towards the wet bulb.
+
+    Falling rain or snow evaporates until the air reaches its wet-bulb
+    temperature, so the cooling is the wet-bulb depression (large in dry air,
+    almost none in saturated air) times the share for the forecast severity.
+    """
+    from .calculations import calculate_wet_bulb_temperature
+
+    try:
+        wet_bulb = calculate_wet_bulb_temperature(float(temperature), float(humidity))
+    except (TypeError, ValueError):
+        wet_bulb = None
+    if wet_bulb is None:
+        return 0.0
+    share = 0.0
+    for code, value in sorted(RAIN_COOLING_SHARE.items()):
+        if forecast_code >= code:
+            share = value
+    return -max(0.0, float(temperature) - wet_bulb) * share
+
+
+def continue_temperature(
+    previous_temp: float, hour: int, step: int = 1, **kwargs: Any
+) -> float:
+    """Temperature at `hour` continued from the forecast `step` hours earlier.
+
+    calculate_weather_aware_temperature() gives the whole change since now for
+    ONE forecast code. When the code differs from hour to hour (ensemble,
+    barometric periods, Sager), taking each hour from its own code made the
+    curve jump by several degrees. Here only the change over the last step is
+    taken from this hour's code and added to the previous hour, so the curve
+    stays continuous; with an unchanged code the result is the same.
+    """
+    keep_precise = kwargs.pop("precise", False)
+    kwargs["precise"] = True
+    if previous_temp is None or hour <= 0:
+        value = calculate_weather_aware_temperature(hour=hour, **kwargs)
+    else:
+        later = calculate_weather_aware_temperature(hour=hour, **kwargs)
+        earlier = calculate_weather_aware_temperature(hour=max(0, hour - step), **kwargs)
+        value = max(-40.0, min(50.0, previous_temp + later - earlier))
+    return value if keep_precise else round(value, 1)
 
 
 def get_diurnal_amplitude_factor(

@@ -249,6 +249,11 @@ MIN_SPACING = timedelta(minutes=5)
 CALM_MS = 0.3
 # A wind vane gap up to this long keeps the last measured direction
 BEARING_HOLD = timedelta(minutes=30)
+# Wind direction = vector mean of the vane readings over this period
+BEARING_MEAN = timedelta(minutes=30)
+# A new compass point is taken only when the mean direction is this far
+# past the edge of the previous point's sector (no flipping at the edge)
+DIRECTION_HYSTERESIS_DEG = 10.0
 
 STATUS_OK = "ok"
 STATUS_WARMING_UP = "warming_up"
@@ -275,6 +280,7 @@ class SagerTracker:
 
     def __init__(self) -> None:
         self._samples: list[_Sample] = []
+        self._compass_point: int | None = None  # 0 = N, 1 = NE, ... 7 = NW
 
     def add(
         self,
@@ -371,6 +377,31 @@ class SagerTracker:
                 return sample
         return None
 
+    def _mean_bearing(self, start: datetime, end: datetime) -> float | None:
+        """Vector mean of the wind directions measured from start to end."""
+        x = y = 0.0
+        count = 0
+        for when, _qnh, bearing, _speed in self._samples:
+            if bearing is None or not start <= when <= end:
+                continue
+            x += math.sin(math.radians(bearing))
+            y += math.cos(math.radians(bearing))
+            count += 1
+        if not count or math.hypot(x, y) < 1e-6 * count:
+            return None
+        return math.degrees(math.atan2(x, y)) % 360.0
+
+    def _direction_index(self, bearing: float, latitude: float) -> int:
+        """Table direction for a bearing, holding the previous compass point near an edge."""
+        point = int(math.floor(bearing / 45.0 + 0.5)) % 8
+        previous = self._compass_point
+        if previous is not None and previous != point:
+            off = abs(((bearing - previous * 45.0 + 540.0) % 360.0) - 180.0)
+            if off <= 22.5 + DIRECTION_HYSTERESIS_DEG:
+                point = previous
+        self._compass_point = point
+        return sager_direction_index(point * 45.0, latitude)
+
     def predict(
         self, now: datetime, latitude: float, sky_level: int | None
     ) -> tuple[SagerResult | None, str]:
@@ -398,8 +429,10 @@ class SagerTracker:
         if calm:
             direction, wind_trend = None, WIND_STEADY
         else:
-            direction = sager_direction_index(latest[2], latitude)
-            wind_trend = sager_wind_trend(old[2], latest[2])
+            new_bearing = self._mean_bearing(latest[0] - BEARING_MEAN, latest[0]) or latest[2]
+            old_bearing = self._mean_bearing(old[0], old[0] + BEARING_MEAN) or old[2]
+            direction = self._direction_index(new_bearing, latitude)
+            wind_trend = sager_wind_trend(old_bearing, new_bearing)
             if _zone_mirrored(latitude) and wind_trend != WIND_STEADY:
                 wind_trend = WIND_BACKING if wind_trend == WIND_VEERING else WIND_VEERING
         result = sager_lookup(
