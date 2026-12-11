@@ -59,9 +59,8 @@ class TestCalculateWMOSimpleForecast:
             current_code, pressure_change, lang_index=1, hours_ahead=2
         )
         
-        # Should improve moderately
-        improvement = current_code - result[1]
-        assert 3 <= improvement <= 9  # -2 adjustment * 3 codes
+        # Rising (class 1) at 2 h: shift round(-1 * 2 * 2/3) = -1
+        assert current_code - result[1] == 1
     
     def test_forecast_text_from_unified_mapping(self):
         """Test that forecast text comes from unified mapping."""
@@ -75,13 +74,12 @@ class TestCalculateWMOSimpleForecast:
     
     def test_letter_code_generation(self):
         """Test letter code generation (A-Z)."""
-        # Code 0-2 → A
+        # Letter = forecast code (A = 0 ... Z = 25), same as Zambretti/Negretti
         result = calculate_wmo_simple_forecast(0, 0.0, lang_index=1, hours_ahead=1)
         assert result[2] == 'A'
-        
-        # Code 21-23 → H
+
         result = calculate_wmo_simple_forecast(21, 0.0, lang_index=1, hours_ahead=1)
-        assert result[2] == 'H'
+        assert result[2] == 'V'
     
     def test_confidence_decreases_with_time(self):
         """Test that confidence decreases as hours_ahead increases."""
@@ -100,14 +98,15 @@ class TestCalculateWMOTrendAdjustment:
     """Test _calculate_wmo_trend_adjustment() function."""
     
     def test_rapid_rise_strong_improvement(self):
-        """Test rapid rise (≥3 hPa) gives -3 adjustment."""
-        assert _calculate_wmo_trend_adjustment(3.5) == -3
-        assert _calculate_wmo_trend_adjustment(5.0) == -3
-    
+        """Rising quickly (3.6-6.0 hPa) is class -2, very rapidly (> 6) -3."""
+        assert _calculate_wmo_trend_adjustment(3.6) == -2
+        assert _calculate_wmo_trend_adjustment(6.0) == -2
+        assert _calculate_wmo_trend_adjustment(6.1) == -3
+
     def test_steady_rise_moderate_improvement(self):
-        """Test steady rise (1.6-3 hPa) gives -2 adjustment."""
-        assert _calculate_wmo_trend_adjustment(1.8) == -2
-        assert _calculate_wmo_trend_adjustment(2.5) == -2
+        """Rising (1.6-3.5 hPa) is class -1."""
+        assert _calculate_wmo_trend_adjustment(1.6) == -1
+        assert _calculate_wmo_trend_adjustment(3.5) == -1
     
     def test_steady_no_change(self):
         """Test steady (±1.6 hPa) gives 0 adjustment."""
@@ -118,14 +117,14 @@ class TestCalculateWMOTrendAdjustment:
         assert _calculate_wmo_trend_adjustment(-1.5) == 0
     
     def test_steady_fall_moderate_deterioration(self):
-        """Test steady fall (-1.6 to -3 hPa) gives +2 adjustment."""
-        assert _calculate_wmo_trend_adjustment(-1.8) == +2
-        assert _calculate_wmo_trend_adjustment(-2.5) == +2
-    
+        """Falling (1.6-3.5 hPa) is class +1."""
+        assert _calculate_wmo_trend_adjustment(-1.6) == +1
+        assert _calculate_wmo_trend_adjustment(-3.5) == +1
+
     def test_rapid_fall_strong_deterioration(self):
-        """Test rapid fall (<-3 hPa) gives +3 adjustment."""
-        assert _calculate_wmo_trend_adjustment(-3.5) == +3
-        assert _calculate_wmo_trend_adjustment(-5.0) == +3
+        """Falling quickly is +2, very rapidly +3."""
+        assert _calculate_wmo_trend_adjustment(-4.0) == +2
+        assert _calculate_wmo_trend_adjustment(-7.0) == +3
 
 
 class TestApplyTrendAdjustment:
@@ -133,15 +132,14 @@ class TestApplyTrendAdjustment:
     
     def test_improvement_decreases_code(self):
         """Test negative adjustment improves conditions."""
-        # Code 15, -3 adjustment → code 6 (improvement)
-        result = _apply_trend_adjustment(15, -3)
-        assert result == 6
+        # Class -3 at 3 h: -6 codes; at 1 h: -2
+        assert _apply_trend_adjustment(15, -3) == 9
+        assert _apply_trend_adjustment(15, -3, hours_ahead=1) == 13
     
     def test_deterioration_increases_code(self):
         """Test positive adjustment worsens conditions."""
-        # Code 5, +3 adjustment → code 14 (deterioration)
-        result = _apply_trend_adjustment(5, +3)
-        assert result == 14
+        # Class +1 grows with the horizon: +1 at 1 h, +1 at 2 h, +2 at 3 h
+        assert [_apply_trend_adjustment(5, +1, h) for h in (1, 2, 3)] == [6, 6, 7]
     
     def test_no_change_maintains_code(self):
         """Test zero adjustment maintains code."""

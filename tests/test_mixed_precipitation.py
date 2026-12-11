@@ -42,13 +42,13 @@ class TestForecastConditionMapping:
         assert result_forecast == "snowy"  # Forecast: predicted snow (T ≤ 2°C)
 
     def test_lightning_stays_unchanged(self):
-        """Test lightning-rainy is converted to snowy at low temperatures."""
-        # Code 25 = Stormy → lightning-rainy, but converted to snowy at -5°C
+        """Stormy (code 25) is heavy precipitation: snow when cold."""
+        # Code 25 = Stormy → pouring (no thunderstorm from a barometer), snowy at -5°C
         result = forecast_code_to_condition(25, is_night=False, temperature=-5.0)
         assert result == "snowy"
 
         result = forecast_code_to_condition(25, is_night=False, temperature=15.0)
-        assert result == "lightning-rainy"
+        assert result == "pouring"
 
     def test_cloudy_no_conversion(self):
         """Test cloudy conditions stay cloudy."""

@@ -16,7 +16,6 @@ from custom_components.local_weather_forecast.calculations import (
     interpolate_forecast,
     calculate_visibility_from_humidity,
     calculate_uv_index_from_solar_radiation,
-    calculate_solar_radiation_from_uv_index,
     get_snow_risk,
     get_frost_risk,
     get_uv_protection_level,
@@ -347,141 +346,57 @@ class TestInterpolateForecast:
 
 
 class TestCalculateVisibilityFromHumidity:
-    """Tests for calculate_visibility_from_humidity function."""
+    """Gultepe et al. (2006): Vis = -5.19e-10 · RH^5.44 + 40 km."""
 
-    def test_very_high_humidity(self):
-        """Test visibility in very high humidity (fog conditions, RH > 95%)."""
-        result = calculate_visibility_from_humidity(98.0, 10.0)
-        assert result is not None
-        # WMO: RH > 95% = fog conditions, visibility < 1 km
-        assert result == 0.5  # 500m (will be further reduced by fog adjustments)
+    @pytest.mark.parametrize(
+        "rh, low, high",
+        [(30, 39.5, 40.0), (50, 38.5, 39.5), (80, 27.5, 29.0), (90, 17.0, 18.5),
+         (95, 9.5, 11.0), (98, 4.0, 5.5), (100, 0.5, 0.7)],
+    )
+    def test_reference_values(self, rh, low, high):
+        assert low <= calculate_visibility_from_humidity(rh, 10.0) <= high
 
-    def test_high_humidity(self):
-        """Test visibility in high humidity (mist, RH 85-90%)."""
-        result = calculate_visibility_from_humidity(87.0, 20.0)
-        assert result is not None
-        # WMO: RH 85-90% = mist, visibility 1-5 km
-        assert result == 1.5  # 1.5km (middle of mist range)
+    def test_humid_night_is_not_fog(self):
+        """RH 90 % is not fog: visibility stays well above 1 km."""
+        assert calculate_visibility_from_humidity(90.0, 5.0) > 10.0
 
-    def test_moderate_humidity(self):
-        """Test visibility in moderate humidity (RH 70-80%)."""
-        result = calculate_visibility_from_humidity(75.0, 15.0)
-        assert result is not None
-        # WMO: RH 70-80% = moderate visibility, 4-10 km
-        assert result == 7.0  # 7km (moderate visibility)
-
-    def test_low_humidity(self):
-        """Test visibility in low humidity (very good visibility, RH < 50%)."""
-        result = calculate_visibility_from_humidity(50.0, 25.0)
-        assert result is not None
-        # WMO: RH < 50% = excellent visibility, > 40 km
-        assert result == 50.0  # 50km (excellent visibility)
-
-    def test_fog_conditions(self):
-        """Test visibility in dense fog (RH > 95%)."""
-        result = calculate_visibility_from_humidity(96.0, 5.0)
-        assert result == 0.5  # 500m (fog)
-
-    def test_light_fog_mist(self):
-        """Test visibility in light fog/heavy mist (RH 90-95%)."""
-        result = calculate_visibility_from_humidity(92.0, 10.0)
-        assert result == 0.8  # 800m (borderline fog/mist)
-
-    def test_poor_visibility(self):
-        """Test visibility in poor conditions (RH 80-85%)."""
-        result = calculate_visibility_from_humidity(82.0, 15.0)
-        assert result == 3.0  # 3km (poor visibility)
-
-    def test_good_visibility(self):
-        """Test visibility in good conditions (RH 60-70%)."""
-        result = calculate_visibility_from_humidity(65.0, 20.0)
-        assert result == 15.0  # 15km (good visibility)
-
-    def test_very_good_visibility(self):
-        """Test visibility in very good conditions (RH 50-60%)."""
-        result = calculate_visibility_from_humidity(55.0, 25.0)
-        assert result == 30.0  # 30km (very good visibility)
-
-    def test_excellent_visibility(self):
-        """Test visibility in excellent conditions (RH < 50%)."""
-        result = calculate_visibility_from_humidity(40.0, 30.0)
-        assert result == 50.0  # 50km (excellent visibility)
+    def test_monotonic(self):
+        values = [calculate_visibility_from_humidity(rh, 10.0) for rh in range(10, 101, 5)]
+        assert values == sorted(values, reverse=True)
 
     def test_invalid_humidity(self):
-        """Test with invalid humidity values."""
         assert calculate_visibility_from_humidity(0.0, 20.0) is None
         assert calculate_visibility_from_humidity(101.0, 20.0) is None
 
 
 class TestCalculateUVIndexFromSolarRadiation:
-    """Tests for calculate_uv_index_from_solar_radiation function."""
+    """UVI = 12.5 · sin(elevation)^2.42 (Madronich), scaled by clouds."""
 
-    def test_high_solar_radiation(self):
-        """Test UV index from high solar radiation."""
-        result = calculate_uv_index_from_solar_radiation(1000.0)
-        assert result is not None
-        # 1000 W/m² * 0.04 = 40, but capped at 15
-        assert result == 15.0
+    def test_summer_noon_clear(self):
+        # Mid-latitude summer noon, clear sky: UV 8-10
+        assert 8.5 <= calculate_uv_index_from_solar_radiation(880, 65.0, 880) <= 10.5
 
-    def test_moderate_solar_radiation(self):
-        """Test UV index from moderate solar radiation."""
-        result = calculate_uv_index_from_solar_radiation(500.0)
-        assert result is not None
-        # 500 * 0.04 = 20, but capped at 15
-        assert result == 15.0
+    def test_winter_noon_clear(self):
+        # Low winter sun: UV about 1, even in full sunshine
+        assert 0.5 <= calculate_uv_index_from_solar_radiation(275, 18.0, 275) <= 1.2
 
-    def test_low_solar_radiation(self):
-        """Test UV index from low solar radiation."""
-        result = calculate_uv_index_from_solar_radiation(200.0)
-        assert result is not None
-        # 200 * 0.04 = 8
-        assert 7.0 <= result <= 9.0
+    def test_clouds_reduce_uv_less_than_radiation(self):
+        clear = calculate_uv_index_from_solar_radiation(880, 65.0, 880)
+        cloudy = calculate_uv_index_from_solar_radiation(352, 65.0, 880)  # k = 0.4
+        assert cloudy < clear
+        assert cloudy / clear > 0.4
 
+    def test_altitude_increases_uv(self):
+        assert calculate_uv_index_from_solar_radiation(880, 65.0, 880, 2000) >             calculate_uv_index_from_solar_radiation(880, 65.0, 880, 0)
+
+    def test_sun_below_horizon(self):
+        assert calculate_uv_index_from_solar_radiation(0, -5.0, 0) == 0.0
 
     def test_capped_at_15(self):
-        """Test that UV index is capped at 15."""
-        result = calculate_uv_index_from_solar_radiation(10000.0)
-        assert result == 15.0
+        assert calculate_uv_index_from_solar_radiation(5000, 90.0, 1000, 5000) == 15.0
 
     def test_negative_radiation(self):
-        """Test with negative solar radiation."""
-        assert calculate_uv_index_from_solar_radiation(-100.0) is None
-
-
-class TestCalculateSolarRadiationFromUVIndex:
-    """Tests for calculate_solar_radiation_from_uv_index function."""
-
-    def test_high_uv_index(self):
-        """Test solar radiation from high UV index."""
-        result = calculate_solar_radiation_from_uv_index(10.0)
-        assert result is not None
-        # 10 / 0.04 = 250
-        assert 240.0 <= result <= 260.0
-
-    def test_moderate_uv_index(self):
-        """Test solar radiation from moderate UV index."""
-        result = calculate_solar_radiation_from_uv_index(5.0)
-        assert result is not None
-        # 5 / 0.04 = 125
-        assert 120.0 <= result <= 130.0
-
-    def test_low_uv_index(self):
-        """Test solar radiation from low UV index."""
-        result = calculate_solar_radiation_from_uv_index(2.0)
-        assert result is not None
-        # 2 / 0.04 = 50
-        assert 45.0 <= result <= 55.0
-
-    def test_roundtrip_conversion(self):
-        """Test that UV→Solar→UV conversion is consistent."""
-        original_uv = 8.0
-        solar = calculate_solar_radiation_from_uv_index(original_uv)
-        back_to_uv = calculate_uv_index_from_solar_radiation(solar)
-        assert abs(back_to_uv - original_uv) < 0.5
-
-    def test_negative_uv(self):
-        """Test with negative UV index."""
-        assert calculate_solar_radiation_from_uv_index(-1.0) is None
+        assert calculate_uv_index_from_solar_radiation(-100.0, 40.0, 700) is None
 
 
 class TestGetSnowRisk:

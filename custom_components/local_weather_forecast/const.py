@@ -3,7 +3,7 @@ from typing import Final
 
 DOMAIN: Final = "local_weather_forecast"
 # Keep in sync with manifest.json "version" (used for device sw_version)
-VERSION: Final = "3.1.30"
+VERSION: Final = "3.1.31"
 
 # Configuration keys - Required sensors
 CONF_PRESSURE_SENSOR: Final = "pressure_sensor"
@@ -134,8 +134,11 @@ SENSOR_QC_LIMITS: Final = {
 
 # Exceptional weather thresholds
 PRESSURE_HURRICANE_THRESHOLD: Final = 950.0  # hPa - Hurricane-force low pressure
-PRESSURE_EXTREME_HIGH_THRESHOLD: Final = 1050.0  # hPa - Extreme anticyclone
-PRESSURE_BOMB_CYCLONE_CHANGE: Final = 24.0  # hPa/3h - Rapid pressure drop (bomb cyclone)
+# hPa/3h - Pressure change in a severe windstorm. Met Office calls > 6 hPa/3h
+# "very rapid"; 10 hPa/3h is reached in damaging storms. (The bomb-cyclone
+# rule is 24 hPa in 24 h; up to 3.1.30 that was misread as 24 hPa in 3 h,
+# which never happens.)
+PRESSURE_BOMB_CYCLONE_CHANGE: Final = 10.0
 
 # Hail detection thresholds (Brooks et al. 2003, Allen & Karoly 2014, ESSL, Bradbury et al. 1994)
 HAIL_PRESSURE_MAX: Final = 1015.0  # hPa - Thunderstorm with hail (ESSL: significant hail <1000, general hail up to 1015 hPa)
@@ -146,7 +149,6 @@ HAIL_GUST_RATIO_MIN: Final = 2.0  # ratio - Severe convective outflow (Bradbury 
 HAIL_GUST_MIN: Final = 15.0  # m/s - Min gust speed to prevent false ratio at light wind (WMO severe)
 
 # Lightning-rainy detection threshold (Groenemeijer & van Delden 2007)
-LIGHTNING_PRESSURE_MAX: Final = 980.0  # hPa - Deep cyclone, embedded thunderstorms
 
 # Fog detection thresholds (WMO compliant)
 FOG_DEWPOINT_CRITICAL: Final = 0.5  # °C - Dense fog (vis <400m)
@@ -172,40 +174,6 @@ PRECIP_POURING_THRESHOLD: Final = 7.5  # mm/h - Heavy rain threshold
 LAPSE_RATE: Final = 0.0065  # K/m
 GRAVITY_CONSTANT: Final = 5.257
 KELVIN_OFFSET: Final = 273.15
-
-# Weather conditions mapping (Zambretti -> Home Assistant standard conditions)
-# https://developers.home-assistant.io/docs/core/entity/weather/#recommended-values-for-state-and-condition
-ZAMBRETTI_TO_CONDITION: Final = {
-    # Zambretti codes A-Z mapped to HA weather conditions
-    # clear-night, cloudy, exceptional, fog, hail, lightning, lightning-rainy,
-    # partlycloudy, pouring, rainy, snowy, snowy-rainy, sunny, windy
-    "A": "sunny",             # Settled fine (code 0) - stable, clear skies
-    "B": "partlycloudy",      # Fine weather (code 1) - mostly clear with some clouds
-    "C": "partlycloudy",      # Becoming fine (code 2) - improving conditions
-    "D": "partlycloudy",      # Fine, becoming less settled (code 3)
-    "E": "partlycloudy",      # Fine, possible showers (code 4)
-    "F": "cloudy",            # Fairly fine, improving (code 5)
-    "G": "cloudy",            # Fairly fine, possible showers early (code 6)
-    "H": "rainy",             # Fairly fine, showery later (code 7)
-    "I": "rainy",             # Showery early, improving (code 8)
-    "J": "rainy",             # Changeable, mending (code 9)
-    "K": "rainy",             # Fairly fine, showers likely (code 10)
-    "L": "rainy",             # Rather unsettled clearing later (code 11)
-    "M": "rainy",             # Unsettled, probably improving (code 12)
-    "N": "rainy",             # Showery, bright intervals (code 13)
-    "O": "rainy",             # Showery, becoming more unsettled (code 14)
-    "P": "rainy",             # Changeable, some rain (code 15)
-    "Q": "rainy",             # Unsettled, short fine intervals (code 16)
-    "R": "rainy",             # Unsettled, rain later (code 17)
-    "S": "rainy",             # Unsettled, some rain (code 18)
-    "T": "pouring",           # Mostly very unsettled (code 19)
-    "U": "pouring",           # Occasional rain, worsening (code 20)
-    "V": "pouring",           # Rain at times, very unsettled (code 21)
-    "W": "pouring",           # Rain at frequent intervals (code 22)
-    "X": "pouring",           # Very unsettled, rain (code 23)
-    "Y": "pouring",           # Stormy, may improve (code 24)
-    "Z": "lightning-rainy",   # Stormy, much rain (code 25)
-}
 
 # Forecast intervals (hours)
 FORECAST_INTERVALS: Final = [1, 3, 6, 12, 24]
@@ -269,3 +237,15 @@ CONFIDENCE_LOW: Final = "low"
 CONFIDENCE_MEDIUM: Final = "medium"
 CONFIDENCE_HIGH: Final = "high"
 
+
+# Solar sky cover: clear-sky index at or above this counts as a clear sky
+# (turbidity and sensor calibration uncertainty, see cloud_cover_from_clear_sky_index)
+# Windy condition: mean wind Beaufort 6+ (strong breeze), or gusts Beaufort 8+
+# (~62 km/h, the usual threshold of a wind warning). Gusts of ~40 km/h occur
+# on most breezy days and alone do not make the weather "windy".
+WINDY_MEAN_SPEED_MIN: Final = 10.8  # m/s
+WINDY_GUST_SPEED_MIN: Final = 17.2  # m/s
+
+CLEAR_SKY_INDEX_CLEAR: Final = 0.85
+# Time window for the mean clear-sky index (Duchon & O'Malley 1999: 21 min)
+CLEAR_SKY_INDEX_WINDOW_MIN: Final = 20

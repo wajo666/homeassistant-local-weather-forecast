@@ -8,7 +8,14 @@ the formulas at this particular station (microclimate, sensor placement,
 valley inversions, urban heat...) are learned and subtracted from future
 forecasts.
 
-Only the station's own sensor is used - no external forecast service.
+The same is done for the precipitation probability when a rain sensor is
+configured (learn_rain / rain_probability): how often it actually rained when
+a given probability was forecast, so the general probabilities adapt to the
+station's climate. And for the pressure trend (learn_pressure /
+pressure_persistence): how much of a measured 3-hour tendency really
+continues over the next 3-24 hours.
+
+Only the station's own sensors are used - no external forecast service.
 Statistics are kept separately per forecast model (Zambretti, Negretti-Zambra,
 Enhanced); switching the model starts a fresh calibration.
 """
@@ -41,6 +48,19 @@ PENDING_MAX_AGE = timedelta(hours=3)
 LEAD_BUCKETS = ((1, 3), (4, 6), (7, 12), (13, 24))
 
 
+# Precipitation probability learning
+RAIN_MIN_SAMPLES = 30   # verified predictions per bin before calibrating
+RAIN_SHRINK = 50        # weight of the general probability (pseudo-samples)
+RAIN_MAX_N = 2000       # older samples fade out (counts halved) - seasons change
+
+# Pressure persistence learning
+PRESSURE_LEADS = (3, 6, 12, 24)
+PRESSURE_MIN_TENDENCY = 1.6  # hPa/3h - below that the trend is "steady"
+PRESSURE_MIN_SAMPLES = 20
+PRESSURE_SHRINK = 20
+PRESSURE_MAX_N = 500
+
+
 def lead_bucket(lead_hours: int) -> str | None:
     """Return the bucket key for a lead time, or None if out of range."""
     for low, high in LEAD_BUCKETS:
@@ -71,7 +91,18 @@ class ForecastVerifier:
 
     def _model(self, model: str) -> dict[str, Any]:
         models = self._data.setdefault("models", {})
-        return models.setdefault(model, {"pending": {}, "bias": {}, "last_record": None})
+        m = models.setdefault(model, {"pending": {}, "bias": {}, "last_record": None})
+        m.setdefault("pending_rain", {})
+        m.setdefault("rain", {})
+        return m
+
+    def _station(self) -> dict[str, Any]:
+        """Model-independent station statistics (pressure, rain climate)."""
+        st = self._data.setdefault("station", {})
+        st.setdefault("pressure_history", [])
+        st.setdefault("persistence", {})
+        st.setdefault("wet_days", {"n": 0, "wet": 0, "last_day": None})
+        return st
 
     def _save(self) -> None:
         self._store.async_delay_save(lambda: self._data, 30)
@@ -108,6 +139,15 @@ class ForecastVerifier:
             if lead_bucket(lead) is None:
                 continue
             pending.setdefault(target.isoformat(), []).append([lead, round(raw, 2), round(shown, 2)])
+            prob = f.get("precipitation_probability")
+            if prob is not None:
+                try:
+                    raw_prob = float(f.get("raw_precipitation_probability", prob))
+                    m["pending_rain"].setdefault(target.isoformat(), []).append(
+                        [lead, round(raw_prob, 1), round(float(prob), 1)]
+                    )
+                except (TypeError, ValueError):
+                    pass
 
         m["last_record"] = hour0.isoformat()
         self._save()
@@ -181,6 +221,139 @@ class ForecastVerifier:
             return 0.0
         corr = stat["mean"] * stat["n"] / (stat["n"] + SHRINK)
         return max(-MAX_CORRECTION, min(MAX_CORRECTION, corr))
+
+    # ------------------------------------------------------ precipitation
+    def learn_rain(self, model: str, hour_start: datetime, rained: bool | None) -> int:
+        """Verify the precipitation forecasts made for the hour starting at hour_start.
+
+        Args:
+            rained: True if precipitation was measured in that hour, False if
+                the rain sensor showed none, None if it cannot be judged
+                (sensor unavailable, or snow an unheated gauge misses) - the
+                predictions are then dropped without learning.
+        """
+        m = self._model(model)
+        pending: dict[str, list] = m["pending_rain"]
+        key = dt_util.as_utc(hour_start).replace(minute=0, second=0, microsecond=0).isoformat()
+        entries = pending.pop(key, [])
+        cutoff = dt_util.as_utc(hour_start) - PENDING_MAX_AGE
+        for k in list(pending):
+            try:
+                if datetime.fromisoformat(k) < cutoff:
+                    pending.pop(k, None)
+            except ValueError:
+                pending.pop(k, None)
+        if rained is None or not entries:
+            if entries:
+                self._save()
+            return 0
+        outcome = 1.0 if rained else 0.0
+        stats: dict[str, dict] = m["rain"]
+        total = stats.setdefault("_all", {"n": 0, "brier": 0.0, "brier_raw": 0.0})
+        for lead, raw, shown in entries:
+            bucket = lead_bucket(int(lead))
+            if bucket is None:
+                continue
+            stat = stats.setdefault(f"{bucket}|{min(9, int(raw // 10))}", {"n": 0.0, "wet": 0.0})
+            stat["n"] += 1
+            stat["wet"] += outcome
+            if stat["n"] > RAIN_MAX_N:
+                stat["n"] /= 2
+                stat["wet"] /= 2
+            n = total["n"]
+            alpha = max(0.01, 1.0 / (n + 1))
+            total["brier"] = round(total["brier"] + alpha * ((shown / 100 - outcome) ** 2 - total["brier"]), 4)
+            total["brier_raw"] = round(total["brier_raw"] + alpha * ((raw / 100 - outcome) ** 2 - total["brier_raw"]), 4)
+            total["n"] = n + 1
+        self._save()
+        return len(entries)
+
+    def rain_probability(self, model: str, lead_hours: int, probability: float) -> float:
+        """General probability calibrated by this station's verified forecasts."""
+        bucket = lead_bucket(int(lead_hours))
+        if bucket is None:
+            return probability
+        stat = self._model(model)["rain"].get(f"{bucket}|{min(9, int(probability // 10))}")
+        if not stat or stat["n"] < RAIN_MIN_SAMPLES:
+            return probability
+        calibrated = (stat["wet"] + RAIN_SHRINK * probability / 100) / (stat["n"] + RAIN_SHRINK)
+        return round(max(0.0, min(100.0, calibrated * 100)))
+
+    def rain_summary(self, model: str) -> dict[str, Any]:
+        total = self._model(model)["rain"].get("_all")
+        if not total or not total["n"]:
+            return {"samples": 0, "brier": None, "brier_raw": None}
+        return {"samples": total["n"], "brier": total["brier"], "brier_raw": total["brier_raw"]}
+
+    def learn_wet_day(self, day: str, wet: bool | None) -> None:
+        """Count wet days (precipitation measured) for the station climatology."""
+        stat = self._station()["wet_days"]
+        if wet is None or stat.get("last_day") == day:
+            return
+        stat["last_day"] = day
+        stat["n"] += 1
+        stat["wet"] += 1 if wet else 0
+        if stat["n"] > 365:
+            stat["n"] /= 2
+            stat["wet"] /= 2
+        self._save()
+
+    def wet_day_frequency(self) -> float | None:
+        """Share of days with precipitation at this station (None until 14 days)."""
+        stat = self._station()["wet_days"]
+        if stat["n"] < 14:
+            return None
+        return stat["wet"] / stat["n"]
+
+    # ----------------------------------------------------------- pressure
+    def learn_pressure(self, pressure: float, tendency_3h: float, now: datetime | None = None) -> None:
+        """Record the hourly pressure and learn how the 3-hour tendency persists.
+
+        For each earlier reading whose tendency was a real trend (|ΔP| ≥ 1.6 hPa/3h),
+        the change that actually followed over 3/6/12/24 h is compared with
+        a straight continuation of that tendency (least-squares factor).
+        """
+        now = dt_util.as_utc(now or dt_util.utcnow()).replace(minute=0, second=0, microsecond=0)
+        st = self._station()
+        history: list = st["pressure_history"]
+        if history and history[-1][0] == now.isoformat():
+            return
+        persistence: dict[str, dict] = st["persistence"]
+        for ts, p_then, tendency in history:
+            try:
+                age = round((now - datetime.fromisoformat(ts)).total_seconds() / 3600)
+            except ValueError:
+                continue
+            if age not in PRESSURE_LEADS or abs(tendency) < PRESSURE_MIN_TENDENCY:
+                continue
+            naive = tendency * age / 3.0
+            actual = pressure - p_then
+            stat = persistence.setdefault(str(age), {"n": 0.0, "xy": 0.0, "xx": 0.0})
+            stat["n"] += 1
+            stat["xy"] += naive * actual
+            stat["xx"] += naive * naive
+            if stat["n"] > PRESSURE_MAX_N:
+                for k in ("n", "xy", "xx"):
+                    stat[k] /= 2
+        history.append([now.isoformat(), round(pressure, 2), round(tendency_3h, 2)])
+        cutoff = now - timedelta(hours=max(PRESSURE_LEADS) + 1)
+        st["pressure_history"] = [h for h in history if datetime.fromisoformat(h[0]) >= cutoff]
+        self._save()
+
+    def pressure_persistence(self) -> dict[int, tuple[float, float]]:
+        """Learned persistence per lead: {hours: (factor, weight 0-1)}.
+
+        factor = how much of a straight continuation of the 3-hour tendency
+        actually happened (1 = trend continued unchanged, 0 = it stopped).
+        """
+        result = {}
+        for lead in PRESSURE_LEADS:
+            stat = self._station()["persistence"].get(str(lead))
+            if not stat or stat["n"] < PRESSURE_MIN_SAMPLES or stat["xx"] <= 0:
+                continue
+            factor = max(0.0, min(1.2, stat["xy"] / stat["xx"]))
+            result[lead] = (factor, stat["n"] / (stat["n"] + PRESSURE_SHRINK))
+        return result
 
     def summary(self, model: str) -> dict[str, Any]:
         """Sample-weighted accuracy summary for attributes."""

@@ -150,17 +150,20 @@ class TestZambrettiThresholds:
         )
 
     @patch('custom_components.local_weather_forecast.zambretti.datetime')
-    def test_minus_1_6_is_still_steady(self, mock_datetime):
-        """Threshold is strict less-than: exactly -1.6 is NOT falling."""
+    def test_minus_1_6_is_falling(self, mock_datetime):
+        """Threshold is inclusive (original Zambretti: change <= -1.6 is falling)."""
         mock_datetime.now.return_value = datetime(2025, 1, 15, 6, 0)
         result = calculate_zambretti_forecast(
             1013.0, -1.6, [0, 0.0, "N", 0], 1
         )
+        result_falling = calculate_zambretti_forecast(
+            1013.0, -2.5, [0, 0.0, "N", 0], 1
+        )
         result_zero = calculate_zambretti_forecast(
             1013.0, 0.0, [0, 0.0, "N", 0], 1
         )
-        # -1.6 should still be STEADY (not < -1.6)
-        assert result[1] == result_zero[1]
+        assert result[1] == result_falling[1]
+        assert result[1] != result_zero[1]
 
     @patch('custom_components.local_weather_forecast.zambretti.datetime')
     def test_minus_1_7_is_falling(self, mock_datetime):

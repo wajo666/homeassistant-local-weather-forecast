@@ -40,10 +40,8 @@ class TestPressureModel:
         """Test pressure prediction with rising trend."""
         model = PressureModel(current_pressure=1010.0, pressure_change_3h=3.0)  # +1 hPa/h
 
-        # After 1 hour: should increase but capped by max_change limiter
-        # max_change = 20.0 * (1/24) ≈ 0.833 hPa for 1 hour
-        assert model.predict(1) > 1010.0
-        assert model.predict(1) == pytest.approx(1010.83, abs=0.01)
+        # After 1 hour: the measured tendency continues (+1 hPa/h)
+        assert model.predict(1) == pytest.approx(1011.0, abs=0.01)
 
         # After 6 hours: damped, so less than +6 hPa
         assert model.predict(6) > 1010.0
@@ -53,15 +51,9 @@ class TestPressureModel:
         """Test pressure prediction with falling trend."""
         model = PressureModel(current_pressure=1020.0, pressure_change_3h=-6.0)  # -2 hPa/h
 
-        # After 1 hour: should decrease but capped by max_change limiter
-        # max_change = 20.0 * (1/24) ≈ 0.833 hPa for 1 hour
-        assert model.predict(1) < 1020.0
-        assert model.predict(1) == pytest.approx(1019.17, abs=0.01)
-
-        # After 3 hours: significant drop, capped by max_change limiter
-        # max_change = 20.0 * (3/24) = 2.5 hPa for 3 hours
-        assert model.predict(3) < 1020.0
-        assert model.predict(3) == pytest.approx(1017.5, abs=0.1)
+        # The measured tendency continues, damped (-2 hPa/h × 0.95 per hour)
+        assert model.predict(1) == pytest.approx(1018.0, abs=0.01)
+        assert model.predict(3) == pytest.approx(1020.0 - 2 * 2.8525, abs=0.05)
 
     def test_predict_clamping_low(self):
         """Test pressure clamping at lower bound."""
@@ -139,53 +131,16 @@ class TestRainProbabilityCalculator:
         prob_z = calc.calculate(1013, 1013, "steady", 25, "Z")
         assert prob_z > 90
 
-    def test_low_pressure_increases_probability(self):
-        """Test that low pressure increases rain probability."""
+    def test_pressure_not_counted_twice(self):
+        """The code already includes pressure level and tendency."""
         calc = RainProbabilityCalculator()
+        expected = RainProbabilityCalculator.CODE_RAIN_PROB[10]
+        for current, future in [(1013, 1013), (1013, 985), (1013, 1035), (1020, 1010), (1005, 1015)]:
+            assert calc.calculate(current, future, "steady", 10, "K") == expected
 
-        # Normal pressure
-        prob_normal = calc.calculate(1013, 1013, "steady", 10, "J")
-
-        # Low pressure
-        prob_low = calc.calculate(1013, 985, "steady", 10, "J")
-
-        assert prob_low > prob_normal
-
-    def test_high_pressure_decreases_probability(self):
-        """Test that high pressure decreases rain probability."""
-        calc = RainProbabilityCalculator()
-
-        # Normal pressure
-        prob_normal = calc.calculate(1013, 1013, "steady", 10, "J")
-
-        # High pressure
-        prob_high = calc.calculate(1013, 1035, "steady", 10, "J")
-
-        assert prob_high < prob_normal
-
-    def test_falling_pressure_increases_probability(self):
-        """Test that falling pressure increases rain probability."""
-        calc = RainProbabilityCalculator()
-
-        # Steady pressure
-        prob_steady = calc.calculate(1013, 1013, "steady", 10, "J")
-
-        # Falling pressure
-        prob_falling = calc.calculate(1020, 1010, "falling", 10, "J")
-
-        assert prob_falling > prob_steady
-
-    def test_rising_pressure_decreases_probability(self):
-        """Test that rising pressure decreases rain probability."""
-        calc = RainProbabilityCalculator()
-
-        # Steady pressure
-        prob_steady = calc.calculate(1013, 1013, "steady", 10, "J")
-
-        # Rising pressure
-        prob_rising = calc.calculate(1005, 1015, "rising", 10, "J")
-
-        assert prob_rising < prob_steady
+    def test_probability_rises_with_code(self):
+        probs = [RainProbabilityCalculator.CODE_RAIN_PROB[c] for c in range(26)]
+        assert probs == sorted(probs)
 
     def test_probability_clamped_0_100(self):
         """Test that probability is always between 0 and 100."""

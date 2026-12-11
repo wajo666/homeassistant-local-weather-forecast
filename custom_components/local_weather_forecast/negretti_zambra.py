@@ -5,6 +5,7 @@
 - Internal codes (0-25) are universal for all models
 - No duplicate text storage needed
 """
+import math
 from datetime import datetime
 import logging
 
@@ -12,6 +13,18 @@ from .const import PRESSURE_TREND_FALLING, PRESSURE_TREND_RISING
 
 
 _LOGGER = logging.getLogger(__name__)
+
+
+# Wind correction in % of the scale per 16-point direction (N, NNE, ... NNW),
+# northern hemisphere (beteljuice Negretti & Zambra slide rule)
+_WIND_CORRECTION = [6, 5, 5, 2, -0.5, -2, -5, -8.5, -12, -10, -6, -4.5, -3, -0.5, 1.5, 3]
+
+
+def _wind_correction_percent(direction: float) -> float:
+    """Wind correction (% of the scale) for a direction in degrees (northern table)."""
+    # Sectors are (a, b]: N = (348.75, 11.25], NNE = (11.25, 33.75], ...
+    sector = math.ceil(((direction % 360) - 11.25) / 22.5) % 16
+    return _WIND_CORRECTION[sector]
 
 
 def calculate_negretti_zambra_forecast(
@@ -43,111 +56,24 @@ def calculate_negretti_zambra_forecast(
 
     # Configuration - convert hemisphere string to numeric (1=North, 0=South)
     hemisphere_numeric = 1 if hemisphere == "north" else 0
-    # Pressure range expanded to cover global conditions + adjustments
-    # Base range: 910-1085 hPa covers 99.9% of global weather including:
-    # - Mediterranean hurricanes (Medicanes): 940-960 hPa
-    # - Sydney/Australian cyclones: 955-975 hPa
-    # - European storms: 920-1070 hPa
-    # After wind adjustments (±10.3 hPa) and summer adjustments (±12.3 hPa)
-    # Effective range: ~887-1108 hPa (covers extreme global conditions)
-    bar_top = 1085
-    bar_bottom = 910
-
-    # Lookup tables for different trends - EXPANDED to 44 indexes for higher precision
-    # Original 22 indexes expanded to 44 (each value doubled) for better granularity
-    # This provides 3.98 hPa/index instead of 7.95 hPa/index (2× better precision)
-    rise_opt = [
-        25, 25,  # 0-1: Extremely low pressure rising
-        25, 25,  # 2-3: Very low pressure rising
-        24, 24,  # 4-5: Low pressure rising
-        24, 24,  # 6-7: Low-moderate pressure rising
-        19, 19,  # 8-9: Moderate-low pressure rising
-        16, 16,  # 10-11: Moderate pressure rising
-        12, 12,  # 12-13: Moderate-high pressure rising
-        11, 11,  # 14-15: High-moderate pressure rising
-        9, 9,    # 16-17: High pressure rising
-        8, 8,    # 18-19: High pressure rising
-        6, 6,    # 20-21: Very high pressure rising
-        5, 5,    # 22-23: Very high pressure rising
-        2, 2,    # 24-25: Extremely high pressure rising
-        1, 1,    # 26-27: Extremely high pressure rising
-        1, 1,    # 28-29: Extremely high pressure rising
-        0, 0,    # 30-31: Peak high pressure rising (settled fine)
-        0, 0,    # 32-33: Peak high pressure rising
-        0, 0,    # 34-35: Peak high pressure rising
-        0, 0,    # 36-37: Peak high pressure rising
-        0, 0,    # 38-39: Peak high pressure rising
-        0, 0,    # 40-41: Peak high pressure rising
-        0, 0     # 42-43: Peak high pressure rising
-    ]
-
-    steady_opt = [
-        25, 25,  # 0-1: Extremely low pressure steady
-        25, 25,  # 2-3: Very low pressure steady
-        25, 25,  # 4-5: Low pressure steady
-        25, 25,  # 6-7: Low-moderate pressure steady
-        25, 25,  # 8-9: Moderate-low pressure steady
-        25, 25,  # 10-11: Moderate pressure steady
-        23, 23,  # 12-13: Moderate-high pressure steady
-        23, 23,  # 14-15: High-moderate pressure steady
-        22, 22,  # 16-17: High pressure steady
-        18, 18,  # 18-19: High pressure steady
-        15, 15,  # 20-21: Very high pressure steady
-        13, 13,  # 22-23: Very high pressure steady
-        10, 10,  # 24-25: Extremely high pressure steady
-        4, 4,    # 26-27: Extremely high pressure steady
-        1, 1,    # 28-29: Peak high pressure steady
-        1, 1,    # 30-31: Peak high pressure steady
-        0, 0,    # 32-33: Peak high pressure steady (settled fine)
-        0, 0,    # 34-35: Peak high pressure steady
-        0, 0,    # 36-37: Peak high pressure steady
-        0, 0,    # 38-39: Peak high pressure steady
-        0, 0,    # 40-41: Peak high pressure steady
-        0, 0     # 42-43: Peak high pressure steady
-    ]
-
-    fall_opt = [
-        25, 25,  # 0-1: Extremely low pressure falling (stormy)
-        25, 25,  # 2-3: Very low pressure falling
-        25, 25,  # 4-5: Low pressure falling
-        25, 25,  # 6-7: Low-moderate pressure falling
-        25, 25,  # 8-9: Moderate-low pressure falling
-        25, 25,  # 10-11: Moderate pressure falling
-        25, 25,  # 12-13: Moderate-high pressure falling
-        25, 25,  # 14-15: High-moderate pressure falling
-        23, 23,  # 16-17: High pressure falling
-        23, 23,  # 18-19: High pressure falling
-        21, 21,  # 20-21: Very high pressure falling
-        20, 20,  # 22-23: Very high pressure falling
-        17, 17,  # 24-25: Extremely high pressure falling
-        14, 14,  # 26-27: Extremely high pressure falling
-        7, 7,    # 28-29: Peak high pressure falling
-        3, 3,    # 30-31: Peak high pressure falling
-        1, 1,    # 32-33: Peak high pressure falling
-        1, 1,    # 34-35: Peak high pressure falling
-        1, 1,    # 36-37: Peak high pressure falling
-        0, 0,    # 38-39: Peak high pressure falling (becoming fine)
-        0, 0,    # 40-41: Peak high pressure falling
-        0, 0     # 42-43: Peak high pressure falling
-    ]
-
-    exceptional_text = [
-        "außergewöhnliches Wetter, ",
-        "Exceptional Weather, ",
-        "εξαιρετικός καιρός, ",
-        "Tempo eccezionale, ",
-        "Výnimočné počasie, "
-    ]
-
-    # Calculate constants
+    # Negretti & Zambra slide rule: 950-1050 hPa in 22 positions (4.55 hPa each).
+    # The tables are calibrated to this scale; pressures beyond it are
+    # "exceptional weather" at the scale's end.
+    bar_top = 1050
+    bar_bottom = 950
     bar_range = bar_top - bar_bottom
-    # Expanded to 44 indexes for higher precision: 175 / 44 = 3.98 hPa per index
-    # (Previously 22 indexes: 175 / 22 = 7.95 hPa per index)
-    constant = bar_range / 44
+    constant = round(bar_range / 22, 3)  # 4.545 hPa, as in the original (toFixed(3))
 
-    # Determine season and trend
+    # Forecast index (0-25) per scale position, low pressure first
+    rise_opt = [25, 25, 25, 24, 24, 19, 16, 12, 11, 9, 8, 6, 5, 2, 1, 1, 0, 0, 0, 0, 0, 0]
+    steady_opt = [25, 25, 25, 25, 25, 25, 23, 23, 22, 18, 15, 13, 10, 4, 1, 1, 0, 0, 0, 0, 0, 0]
+    fall_opt = [25, 25, 25, 25, 25, 25, 25, 25, 23, 23, 21, 20, 17, 14, 7, 3, 1, 1, 1, 0, 0, 0]
+
+    # Determine season and trend (northern summer = March-October; flipped south)
     current_month = datetime.now().month
     is_summer = 2 < current_month < 11
+    if hemisphere_numeric == 0:
+        is_summer = not is_summer
 
     if pressure_change <= PRESSURE_TREND_FALLING:
         trend = -1
@@ -161,127 +87,51 @@ def calculate_negretti_zambra_forecast(
         f"trend={'RISING' if trend == 1 else 'FALLING' if trend == -1 else 'STEADY'}"
     )
 
-    # Adjusted pressure for Northern Hemisphere
+    # Wind direction correction (% of the scale). Northern-hemisphere table;
+    # in the southern hemisphere the directions are turned by 180° (S +6 % ...).
     z_hp = p0
     direction = wind_data[1]
     wind_speed_fak = wind_data[3]
+    if hemisphere_numeric == 0:
+        direction = (direction + 180) % 360
 
-    _LOGGER.debug(f"Negretti: wind direction={direction}°, wind_speed_fak={wind_speed_fak}")
-    _LOGGER.debug(f"Negretti: Initial z_hp={z_hp:.1f} hPa (before wind adjustments)")
+    if wind_speed_fak == 1:
+        z_hp += _wind_correction_percent(direction) / 100 * bar_range
 
-    if hemisphere_numeric == 1 and wind_speed_fak == 1:
-        # Wind direction adjustments for Northern Hemisphere
-        if 11.25 < direction <= 33.75:  # NNE
-            z_hp = z_hp + 5 / 100 * bar_range
-        elif 33.75 < direction <= 56.25:  # NE
-            z_hp = z_hp + 4.6 / 100 * bar_range
-        elif 56.25 < direction <= 78.75:  # ENE
-            z_hp = z_hp + 2 / 100 * bar_range
-        elif 78.75 < direction <= 101.25:  # E
-            z_hp = z_hp - 0.5 / 100 * bar_range
-        elif 101.25 < direction <= 123.75:  # ESE
-            z_hp = z_hp - 5 / 100 * bar_range
-        elif 123.75 < direction <= 146.25:  # SE
-            z_hp = z_hp - 5 / 100 * bar_range
-        elif 146.25 < direction <= 168.75:  # SSE
-            z_hp = z_hp - 8.5 / 100 * bar_range
-        elif 168.75 < direction <= 191.25:  # S
-            z_hp = z_hp - 11.5 / 100 * bar_range
-        elif 191.25 < direction <= 213.75:  # SSW
-            z_hp = z_hp - 10 / 100 * bar_range
-        elif 213.75 < direction <= 236.25:  # SW
-            z_hp = z_hp - 6 / 100 * bar_range
-        elif 236.25 < direction <= 258.75:  # WSW
-            z_hp = z_hp - 4.5 / 100 * bar_range
-        elif 258.75 < direction <= 281.25:  # W
-            z_hp = z_hp - 3 / 100 * bar_range
-        elif 281.25 < direction <= 303.75:  # WNW
-            z_hp = z_hp - 0.5 / 100 * bar_range
-        elif 303.75 < direction <= 326.25:  # NW
-            z_hp = z_hp + 1.5 / 100 * bar_range
-        elif 326.25 < direction <= 348.75:  # NNW
-            z_hp = z_hp + 3 / 100 * bar_range
-        elif direction > 348.75 or direction <= 11.25:  # N
-            z_hp = z_hp + 6 / 100 * bar_range
+    _LOGGER.debug(
+        f"Negretti: wind direction={wind_data[1]}° (table {direction}°), "
+        f"speed_fak={wind_speed_fak} → z_hp={z_hp:.1f} hPa"
+    )
 
-        _LOGGER.debug(f"Negretti: z_hp after wind direction adjustment={z_hp:.1f} hPa")
-    else:
-        _LOGGER.debug(f"Negretti: No wind direction adjustment applied (hemisphere={'north' if hemisphere_numeric == 1 else 'south'}, wind_speed_fak={wind_speed_fak})")
-
-    # Summer adjustment for rising/falling trends
-    # ✅ FIXED v3.1.10: Use original Negretti & Zambra absolute value (7 hPa)
-    # Original barometers (1890s) used 950-1050 hPa range, 7% = 7 hPa
-    # Our expanded range (910-1085 hPa) made 7% = 12.25 hPa (too aggressive!)
-    # Scientific correction: Summer effects are physical constants, not percentage-scaled
-    #
-    # Apply only for moderate pressure (975-1025 hPa) - same logic as Zambretti
-    # Very low pressure (<975 hPa) = storm conditions, no adjustment needed
-    # Very high pressure (>1025 hPa) = already optimal, no adjustment needed
-    SUMMER_ADJUSTMENT_HPA = 7.0  # Original Negretti & Zambra value
-
-    if is_summer and 975 <= p0 <= 1025:
+    # Summer: rising pressure is more favourable, falling less (7 % of the scale)
+    if is_summer:
         if trend == 1:
-            z_hp = z_hp + SUMMER_ADJUSTMENT_HPA
-            _LOGGER.debug(f"Negretti: Summer RISING adjustment: +{SUMMER_ADJUSTMENT_HPA} hPa → z_hp={z_hp:.1f} hPa (p0={p0:.1f} hPa in moderate range)")
+            z_hp += 7 / 100 * bar_range
         elif trend == -1:
-            z_hp = z_hp - SUMMER_ADJUSTMENT_HPA
-            _LOGGER.debug(f"Negretti: Summer FALLING adjustment: -{SUMMER_ADJUSTMENT_HPA} hPa → z_hp={z_hp:.1f} hPa (p0={p0:.1f} hPa in moderate range)")
-    elif is_summer and p0 < 975:
-        _LOGGER.debug(f"Negretti: Skipping summer adjustment for very low pressure ({p0:.1f} hPa < 975, storm conditions)")
-    elif is_summer and p0 > 1025:
-        _LOGGER.debug(f"Negretti: Skipping summer adjustment for high pressure ({p0:.1f} hPa > 1025, already optimal)")
-    elif not is_summer:
-        _LOGGER.debug(f"Negretti: No summer adjustment (winter month)")
+            z_hp -= 7 / 100 * bar_range
 
-    # Ensure within bounds (use float comparison for consistency)
-    if z_hp >= float(bar_top):
-        _LOGGER.debug(f"Negretti: Pressure {z_hp:.1f} hPa exceeds bar_top {bar_top}, clamping to {bar_top - 1}")
-        z_hp = float(bar_top - 1)
+    if z_hp == bar_top:
+        z_hp = bar_top - 1
 
-    if z_hp < float(bar_bottom):
-        _LOGGER.debug(f"Negretti: Pressure {z_hp:.1f} hPa below bar_bottom {bar_bottom}, clamping to {bar_bottom}")
-        z_hp = float(bar_bottom)
-
-    # Calculate option index (this will be float, needs clamping)
-    # The Negretti & Zambra algorithm uses an expanded scale from 910-1085 hPa
-    # divided into 44 index positions (0-43) for higher precision (3.98 hPa/index).
-    # This range covers global weather conditions including Mediterranean hurricanes,
-    # Australian cyclones, and European storms, plus all adjustments.
-    # Values outside this range indicate truly exceptional conditions.
-    z_option_raw = (z_hp - bar_bottom) / constant
-
-    _LOGGER.debug(f"Negretti: z_hp after adjustments={z_hp:.1f} hPa, z_option_raw={z_option_raw:.2f}")
-
-    # Check for exceptional weather and clamp BEFORE converting to int
+    z_option = math.floor((z_hp - bar_bottom) / constant + 1e-9)
     is_exceptional = False
-    if z_option_raw < 0.0:
-        _LOGGER.debug(
-            f"Negretti: EXCEPTIONAL weather detected - z_option={z_option_raw:.2f} < 0, "
-            f"clamping to 0 (pressure={z_hp:.1f} hPa, very low pressure)"
-        )
-        z_option_raw = 0.0
+    if z_option < 0:
+        z_option = 0
         is_exceptional = True
-    elif z_option_raw > 43.0:
-        _LOGGER.debug(
-            f"Negretti: EXCEPTIONAL weather detected - z_option={z_option_raw:.2f} > 43, "
-            f"clamping to 43 (pressure={z_hp:.1f} hPa, very high pressure)"
-        )
-        z_option_raw = 43.0
+    elif z_option > 21:
+        z_option = 21
         is_exceptional = True
 
-    # Convert to int after clamping (now guaranteed to be in range 0-43)
-    z_option = int(round(z_option_raw))
+    _LOGGER.debug(
+        f"Negretti: z_hp after adjustments={z_hp:.1f} hPa → z_option={z_option}"
+    )
 
-    # Select forecast based on trend
     if trend == 1:  # Rising
         forecast_idx = rise_opt[z_option]
-        _LOGGER.debug(f"Negretti: Using RISING lookup table: z_option={z_option} → forecast_idx={forecast_idx}")
     elif trend == -1:  # Falling
         forecast_idx = fall_opt[z_option]
-        _LOGGER.debug(f"Negretti: Using FALLING lookup table: z_option={z_option} → forecast_idx={forecast_idx}")
     else:  # Steady
         forecast_idx = steady_opt[z_option]
-        _LOGGER.debug(f"Negretti: Using STEADY lookup table: z_option={z_option} → forecast_idx={forecast_idx}")
 
     _LOGGER.debug(
         f"Negretti: forecast_idx={forecast_idx}, is_exceptional={is_exceptional}, "

@@ -22,7 +22,7 @@
           "elevation": "L'altitudine della tua posizione in metri (per calcolare la pressione al livello del mare).",
           "pressure_type": "Seleziona se il tuo sensore fornisce pressione assoluta della stazione (QFE) o pressione relativa al livello del mare (QNH). La maggior parte dei sensori fornisce pressione assoluta.",
           "hemisphere": "Il tuo emisfero per adattamenti stagionali meteo. Rilevato automaticamente dalla posizione Home Assistant (latitudine >= 0 = Nord, < 0 = Sud).",
-          "forecast_model": "Scegli algoritmo di previsione: Enhanced (combina entrambi, consigliato ~98% precisione), Zambretti (classico, ottimizzato per pressione crescente/calante), o Negretti-Zambra (metodo regolo calcolatore, conservativo)."
+          "forecast_model": "Scegli algoritmo di previsione: Enhanced (combina entrambi, consigliato), Zambretti (classico, ottimizzato per pressione crescente/calante), o Negretti-Zambra (metodo regolo calcolatore, conservativo)."
         }
       }
     },

@@ -54,7 +54,6 @@ from custom_components.local_weather_forecast.const import (
     TREND_RISING,
     TREND_STABLE,
     TREND_STEADY,
-    ZAMBRETTI_TO_CONDITION,
 )
 
 
@@ -86,44 +85,6 @@ class TestLanguageConstants:
         """Test that we have exactly 5 languages."""
         assert len(LANGUAGES) == 5
         assert len(LANGUAGE_INDEX) == 5
-
-
-class TestZambrettiConstants:
-    """Test Zambretti-related constants."""
-
-    def test_all_zambretti_letters_mapped(self):
-        """Test that all Zambretti letters A-Z are mapped."""
-        expected_letters = [chr(i) for i in range(ord('A'), ord('Z') + 1)]
-        assert len(ZAMBRETTI_TO_CONDITION) == 26
-
-        for letter in expected_letters:
-            assert letter in ZAMBRETTI_TO_CONDITION, f"Zambretti letter {letter} not mapped"
-
-    def test_zambretti_conditions_are_valid_ha_conditions(self):
-        """Test that all mapped conditions are valid HA weather conditions."""
-        valid_conditions = {
-            "clear-night", "cloudy", "exceptional", "fog", "hail", "lightning",
-            "lightning-rainy", "partlycloudy", "pouring", "rainy", "snowy",
-            "snowy-rainy", "sunny", "windy"
-        }
-
-        for letter, condition in ZAMBRETTI_TO_CONDITION.items():
-            assert condition in valid_conditions, f"Invalid condition '{condition}' for letter {letter}"
-
-    def test_zambretti_progression_makes_sense(self):
-        """Test that Zambretti progression goes from good to bad weather."""
-        # First letters (A-E) should be good weather (sunny/partlycloudy)
-        good_weather = {"sunny", "partlycloudy"}
-        assert ZAMBRETTI_TO_CONDITION["A"] in good_weather
-        assert ZAMBRETTI_TO_CONDITION["B"] in good_weather
-
-        # Middle letters (M-S) should be rainy/pouring
-        bad_weather = {"rainy", "pouring"}
-        assert ZAMBRETTI_TO_CONDITION["M"] in bad_weather
-        assert ZAMBRETTI_TO_CONDITION["P"] in bad_weather
-
-        # Last letter (Z) should be worst (lightning-rainy)
-        assert ZAMBRETTI_TO_CONDITION["Z"] == "lightning-rainy"
 
 
 class TestPressureConstants:
@@ -335,7 +296,6 @@ class TestConstantImmutability:
 
         # Dictionary constants
         assert isinstance(LANGUAGES, dict)
-        assert isinstance(ZAMBRETTI_TO_CONDITION, dict)
 
         # List constants
         assert isinstance(FORECAST_INTERVALS, list)

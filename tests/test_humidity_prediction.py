@@ -101,32 +101,16 @@ class TestHumidityPrediction:
         assert result is not None
         assert result < 50.0, f"Expected dry conditions (<50% RH), got {result}%"
     
-    def test_pressure_effect(self):
-        """Test adiabatic effect of pressure changes on humidity."""
-        # Scenario: Constant temperature, but pressure changes
-        
-        # Rising pressure (compression) → slight RH reduction
-        result_rising = calculate_future_humidity(
-            current_temperature=15.0,
-            current_humidity=70.0,
-            future_temperature=15.0,
-            pressure_change=+10.0  # +10 hPa
-        )
-        
-        # Falling pressure (expansion) → slight RH increase
-        result_falling = calculate_future_humidity(
-            current_temperature=15.0,
-            current_humidity=70.0,
-            future_temperature=15.0,
-            pressure_change=-10.0  # -10 hPa
-        )
-        
-        assert result_rising is not None
-        assert result_falling is not None
-        assert result_rising < 70.0, "Rising pressure should reduce RH"
-        assert result_falling > 70.0, "Falling pressure should increase RH"
-        assert result_falling > result_rising, "Falling P → higher RH than rising P"
-    
+    def test_pressure_change_has_no_effect(self):
+        """At a fixed temperature the forecast RH does not follow the pressure trend."""
+        for change in (+10.0, -10.0):
+            assert calculate_future_humidity(
+                current_temperature=15.0,
+                current_humidity=70.0,
+                future_temperature=15.0,
+                pressure_change=change,
+            ) == 70.0
+
     def test_invalid_humidity(self):
         """Test error handling for invalid humidity values."""
         assert calculate_future_humidity(15.0, -10.0, 20.0) is None

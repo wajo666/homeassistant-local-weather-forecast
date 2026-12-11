@@ -10,7 +10,7 @@ Thresholds based on:
 - Bradbury et al. (1994) — gust ratio >2.0
 - WMO severe thunderstorm — gust >=15 m/s
 - ESSL ESWD — pressure <1015 hPa for hail (general); <1000 hPa for significant hail (>5cm)
-- Groenemeijer & van Delden (2007) — pressure <980 hPa for lightning-rainy
+- Thunder (lightning-rainy) only from the convective risk check, not from low pressure
 """
 import pytest
 
@@ -21,7 +21,6 @@ HAIL_TEMP_MAX = 35.0
 HAIL_HUMIDITY_MIN = 65.0
 HAIL_GUST_RATIO_MIN = 2.0
 HAIL_GUST_MIN = 15.0
-LIGHTNING_PRESSURE_MAX = 980.0
 
 
 def check_hail_conditions(pressure, temp, humidity, gust_ratio, wind_gust):
@@ -41,12 +40,7 @@ def resolve_precipitation(pressure, hail_conditions_present, is_raining):
     """Resolve precipitation type (mirrors runtime precipitation resolver)."""
     if not is_raining:
         return None
-    # Deep cyclone
-    if pressure is not None and pressure < LIGHTNING_PRESSURE_MAX:
-        if hail_conditions_present:
-            return "hail"
-        return "lightning-rainy"
-    # Moderate low + hail
+    # Hail (low pressure is a hail condition)
     if hail_conditions_present:
         return "hail"
     # Normal rain
@@ -61,20 +55,16 @@ class TestExceptionalLogic:
         pressure = 915.0
         assert pressure < 950, "Hurricane condition met"
 
-    def test_exceptional_extreme_high_condition(self):
-        """Test extreme high pressure triggers exceptional."""
-        pressure = 1075.0
-        assert pressure > 1050, "Extreme high pressure condition met"
-
     def test_exceptional_bomb_cyclone_condition(self):
-        """Test bomb cyclone (rapid change) triggers exceptional."""
-        pressure_change = -25.0
-        assert abs(pressure_change) > 24, "Bomb cyclone condition met"
+        """Storm-rate pressure fall triggers exceptional."""
+        from custom_components.local_weather_forecast.const import PRESSURE_BOMB_CYCLONE_CHANGE
+        assert PRESSURE_BOMB_CYCLONE_CHANGE == 10.0
+        assert abs(-12.0) > PRESSURE_BOMB_CYCLONE_CHANGE
 
-    def test_exceptional_rapid_rise_condition(self):
-        """Test rapid pressure rise triggers exceptional."""
-        pressure_change = 25.5
-        assert abs(pressure_change) > 24, "Rapid rise condition met"
+    def test_strong_anticyclone_not_exceptional(self):
+        """A strong high (1055 hPa) is settled weather, not exceptional."""
+        from custom_components.local_weather_forecast import const
+        assert not hasattr(const, "PRESSURE_EXTREME_HIGH_THRESHOLD")
 
     def test_normal_pressure_no_exceptional(self):
         """Test normal conditions don't trigger exceptional."""
@@ -82,8 +72,7 @@ class TestExceptionalLogic:
         pressure_change = -2.0
 
         assert not (pressure < 950), "Not hurricane"
-        assert not (pressure > 1050), "Not extreme high"
-        assert not (abs(pressure_change) > 24), "Not bomb cyclone"
+        assert not (abs(pressure_change) > 10), "Not storm-rate change"
 
 
 class TestHailLogic:
@@ -198,12 +187,12 @@ class TestHailLogic:
 class TestLightningRainyLogic:
     """Test lightning-rainy detection in precipitation resolver."""
 
-    def test_lightning_rainy_deep_low_no_hail(self):
-        """Test P < 980 + rain + no hail conditions → lightning-rainy."""
+    def test_deep_low_rain_is_not_thunder(self):
+        """P < 980 + rain without convection → rain (a deep low is not a thunderstorm)."""
         result = resolve_precipitation(
             pressure=975.0, hail_conditions_present=False, is_raining=True
         )
-        assert result == "lightning-rainy"
+        assert result == "rainy"
 
     def test_hail_overrides_lightning_at_deep_low(self):
         """Test P < 980 + rain + hail conditions → hail (not lightning-rainy)."""
@@ -269,12 +258,12 @@ class TestPriorityLogic:
 
         assert condition == "hail", "Hail overrides rain"
 
-    def test_lightning_rainy_priority_over_plain_rain(self):
-        """Test lightning-rainy has higher priority than plain rain."""
+    def test_deep_low_without_convection_stays_rain(self):
+        """Low pressure alone does not make lightning-rainy."""
         result = resolve_precipitation(
             pressure=975.0, hail_conditions_present=False, is_raining=True
         )
-        assert result == "lightning-rainy", "Lightning-rainy overrides plain rain"
+        assert result == "rainy"
 
     def test_exceptional_priority_over_hail(self):
         """Test exceptional has higher priority than hail."""
@@ -293,26 +282,15 @@ class TestRangeValidation:
     """Test range validation for exceptional and hail (must match const.py)."""
 
     def test_pressure_ranges(self):
-        """Test pressure range definitions match runtime constants."""
-        # Exceptional ranges (must match const.py)
-        hurricane_threshold = 950  # PRESSURE_HURRICANE_THRESHOLD
-        extreme_high_threshold = 1050  # PRESSURE_EXTREME_HIGH_THRESHOLD
-
-        assert hurricane_threshold == 950, "Hurricane threshold"
-        assert extreme_high_threshold == 1050, "Extreme high threshold"
-
-        # Test values
-        assert 915 < hurricane_threshold, "Hurricane example"
-        assert 1075 > extreme_high_threshold, "Extreme high example"
-        assert 950 <= 1015 <= 1050, "Normal pressure range"
+        """Hurricane threshold matches the runtime constant."""
+        from custom_components.local_weather_forecast.const import PRESSURE_HURRICANE_THRESHOLD
+        assert PRESSURE_HURRICANE_THRESHOLD == 950
 
     def test_change_rate_threshold(self):
-        """Test pressure change rate threshold matches runtime constant."""
-        bomb_threshold = 24  # PRESSURE_BOMB_CYCLONE_CHANGE (hPa/3h)
-
-        assert abs(-25) > bomb_threshold, "Bomb cyclone fall"
-        assert abs(25.5) > bomb_threshold, "Rapid rise"
-        assert abs(-5) <= bomb_threshold, "Normal change"
+        """Pressure change threshold (hPa/3h) matches the runtime constant."""
+        from custom_components.local_weather_forecast.const import PRESSURE_BOMB_CYCLONE_CHANGE
+        assert abs(-12) > PRESSURE_BOMB_CYCLONE_CHANGE
+        assert abs(-5) <= PRESSURE_BOMB_CYCLONE_CHANGE
 
     def test_hail_temp_range(self):
         """Test hail temperature range matches runtime constants."""
@@ -400,7 +378,7 @@ class TestConvectiveLightningRainy:
     def test_convective_priority_below_hail(self):
         """Hail has higher priority than convective lightning-rainy."""
         # Priority order in weather.py:
-        # 1. Deep cyclone P<980 → lightning-rainy / hail
+        # 1. Hail conditions → hail
         # 2. Hail conditions → hail
         # 3. Convective HIGH + rain → lightning-rainy   ← here
         # 4. pouring / rainy

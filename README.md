@@ -5,7 +5,7 @@
 
 ## 🌤️ Offline Weather Forecasting Without External APIs
 
-Get accurate 3-day weather forecasts using only your local sensors. No cloud services, no API keys, no external dependencies.
+Get 3-day weather forecasts using only your local sensors. No cloud services, no API keys, no external dependencies.
 
 **Developer:** [@wajo666](https://github.com/wajo666) | Inspired by [@HAuser1234](https://github.com/HAuser1234)'s original work
 
@@ -13,13 +13,13 @@ Get accurate 3-day weather forecasts using only your local sensors. No cloud ser
 
 ## ✨ Key Features
 
-- 🎯 **Accurate Forecasts** - Works with basic sensors (pressure + temperature + humidity)
+- 🎯 **Local Forecasts** - Works with basic sensors (pressure + temperature + humidity)
 - 🔌 **100% Offline** - No internet connection required
 - 📅 **3-Day Forecast** - Hourly (24h) + Daily (3 days)
 - 🌍 **Multi-language** - Auto-detects Home Assistant UI language (EN, DE, SK, IT, EL)
 - 🔄 **Auto Unit Conversion** - Use any units (°F, inHg, mph, km/h, etc.)
 - 🌡️ **Realistic Temperature Curve** - Sunrise, sunset and solar noon calculated for your location (any country, both hemispheres)
-- 🧠 **Self-Calibrating** - Learns the forecast error of your own station and corrects future forecasts (no external data)
+- 🧠 **Self-Calibrating** - Learns from your own sensors (temperature error, how often it really rains, how pressure trends continue) and corrects future forecasts — no external data
 - 🎨 **Easy Setup** - Modern UI configuration (no YAML)
 
 ---
@@ -44,10 +44,10 @@ Get accurate 3-day weather forecasts using only your local sensors. No cloud ser
 - ⚠️ **Humidity Sensor** - For fog detection and moisture confirmation
 
 ### Optional (Enhanced Features)
-- ☀️ **Solar Radiation Sensor** (W/m² or lux) - Real-time cloud detection (if the sensor publishes a measured `cloud_coverage` attribute, e.g. RB-SRAIN01 Converter 0.1.2+, that value is used)
+- ☀️ **Solar Radiation Sensor** (W/m² or lux) - Real-time cloud detection (if the sensor publishes a measured `cloud_coverage` attribute, that value is used; otherwise the cloud cover is estimated from the radiation)
 - 🌧️ **Rain Sensor** - Definitive precipitation detection
-- 💨 **Wind Speed + Direction** - Better forecast adjustments
-- 💨 **Wind Gust** - Atmospheric stability detection
+- 💨 **Wind Speed + Direction** - Wind correction of the Zambretti / Negretti forecasts, `windy` condition, fog and night cooling
+- 💨 **Wind Gust** - `windy` condition (gusts ≥ 17.2 m/s) and hail conditions
 
 ### Supported Units (Auto-Converted)
 
@@ -89,7 +89,7 @@ rain_rate_sensor: sensor.your_rain_rate_sensor
 
 ### Option B — Netatmo (instant + rolling hourly)
 
-Netatmo exposes three rain sensors, none of which are native mm/h. The best approach combines the instant sensor (gate: is it raining *right now?*) with the rolling hourly sensor (rate: how much per hour?):
+Netatmo exposes three rain sensors, none of which are native mm/h (replace the entity IDs below with yours). The best approach combines the instant sensor (gate: is it raining *right now?*) with the rolling hourly sensor (rate: how much per hour?):
 
 ```yaml
 # configuration.yaml — template sensor
@@ -101,8 +101,8 @@ template:
         device_class: precipitation_intensity
         state_class: measurement
         state: >
-          {% set instant = states('sensor.indoor_smart_rain_gauge_zrazky') | float(0) %}
-          {% set hourly  = states('sensor.indoor_smart_rain_gauge_zrazky_za_poslednu_hodinu') | float(0) %}
+          {% set instant = states('sensor.netatmo_rain') | float(0) %}
+          {% set hourly  = states('sensor.netatmo_rain_last_hour') | float(0) %}
           {% if instant > 0 %}
             {{ hourly | round(2) }}
           {% else %}
@@ -156,282 +156,196 @@ template:
 
 ### 🌡️ Weather Detection Priority System
 
-The integration uses a **6-phase intelligent decision system** to determine current weather conditions:
-
-#### 📊 Phase Overview
+The current condition is decided in this order; the first step that applies wins:
 
 ```
-┌─────────────────────────────────────────────────────────────────┐
-│                     DECISION FLOW CHART                         │
-└─────────────────────────────────────────────────────────────────┘
-
-    PHASE 1: HARD OVERRIDES (Definitive - Returns Immediately)
-    ┌──────────────────────────────────────────────────────────┐
-    │ 0. Exceptional Weather (Hurricane, Bomb Cyclone, Hail)  │
-    │ 1. Rain Sensor (Active precipitation detected)          │
-    │ 2. Fog Detection (Temperature + Humidity + Dewpoint)    │
-    └──────────────────────────────────────────────────────────┘
-                              ↓ (if none detected)
-                              
-    PHASE 2: SOLAR RADIATION (Highest Accuracy - If Available)
-    ┌──────────────────────────────────────────────────────────┐
-    │ 3. Solar Cloudiness (Real-time cloud measurement)       │
-    └──────────────────────────────────────────────────────────┘
-                              ↓ (calculate baseline)
-                              
-    PHASE 3: PRESSURE BASELINE (Always Calculated)
-    ┌──────────────────────────────────────────────────────────┐
-    │ 5. Pressure-Based State (Current atmospheric pressure)  │
-    └──────────────────────────────────────────────────────────┘
-                              ↓ (if no solar)
-                              
-    PHASE 4: HUMIDITY FINE-TUNING (When Solar Not Available)
-    ┌──────────────────────────────────────────────────────────┐
-    │ Adjust cloudiness based on relative humidity            │
-    └──────────────────────────────────────────────────────────┘
-                              ↓ (validate)
-                              
-    PHASE 5: SOLAR VALIDATION (Final Check If Solar Available)
-    ┌──────────────────────────────────────────────────────────┐
-    │ Compare solar vs pressure+humidity (solar wins)          │
-    └──────────────────────────────────────────────────────────┘
-                              ↓ (final check)
-                              
-    PHASE 6: WIND OVERRIDE (High Wind Speed Only)
-    ┌──────────────────────────────────────────────────────────┐
-    │ Convert to "windy" if wind ≥10.8 m/s (Force 6+)         │
-    └──────────────────────────────────────────────────────────┘
-                              ↓
-                         ✅ FINAL CONDITION
+ 1. Exceptional  pressure < 950 hPa, or pressure change > 10 hPa/3h
+ 2. Rain sensor  precipitation measured → snowy / snowy-rainy / hail /
+                 lightning-rainy / pouring / rainy
+ 3. Fog          dew point spread + humidity + wind
+ 4. Sky          solar sensor (daytime) → cloud cover in oktas
+                 otherwise: pressure guess, refined by humidity
+ 5. Wind         sunny / partlycloudy / cloudy → windy / windy-variant
+                 if mean wind ≥ 10.8 m/s or gusts ≥ 17.2 m/s
+    Night        sunny → clear-night
 ```
 
 ---
 
-#### 🔴 PHASE 1: Hard Overrides (Definitive Detection)
+#### 1. Exceptional Weather ⚠️
+- Pressure < 950 hPa → `exceptional` (hurricane-force low)
+- Pressure change > 10 hPa/3h → `exceptional` (storm-rate change; Met Office: > 6 hPa/3h is "very rapid")
+- A strong anticyclone is settled weather and is not `exceptional`
 
-**Priority 0: Exceptional Weather** ⚠️
-- Pressure < 950 hPa → `exceptional` (Hurricane)
-- Pressure > 1050 hPa → `exceptional` (Extreme high)  
-- Rapid change > 24 hPa/3h → `exceptional` (Bomb cyclone)
-
-**Priority 1: Rain Sensor** 🌧️
-- Active precipitation detected → Immediate classification
+#### 2. Rain Sensor 🌧️
+- Active precipitation detected → immediate classification
 - Precipitation type from the wet-bulb temperature Tw (temperature + humidity; without humidity Tw = T):
   - Tw ≤ 0.5°C → `snowy` (dry air keeps flakes frozen even at a few °C above zero)
   - Tw 0.5–1.5°C → `snowy-rainy`
   - Tw ≥ 1.5°C → liquid precipitation (e.g. 2.8°C at RH 96% is rain, Tw ≈ 2.4°C)
 - The same rule sets snow/sleet in the pressure fallback, the hourly and daily forecasts and the rain probability icon
 - Liquid precipitation:
-  - P < 980 hPa + hail conditions → `hail`
-  - P < 980 hPa → `lightning-rainy`
-  - P 980–1015 hPa + hail conditions → `hail`
+  - Hail conditions → `hail`
   - Convective HIGH risk (T≥22°C, Td≥14°C, RH≥65%, P 1005–1022 hPa) → `lightning-rainy`
   - Rate >7.5 mm/h → `pouring` *(only with `precipitation_intensity` sensor)*
   - Otherwise → `rainy`
 - Hail conditions: 18–35°C + RH>65% + gust_ratio>2.0 + gust≥15 m/s + P<1015 hPa
+- Thunder (`lightning-rainy`) needs convection, so it comes only from the convective risk check — low pressure alone (a deep low) means rain and wind, not a thunderstorm
 
 > ⚠️ **Pouring detection requires `device_class: precipitation_intensity` (mm/h or in/h).**
 > Accumulation sensors (`device_class: precipitation`, mm/in) detect rainy only.
-> See [Rain Sensor Setup Guide](#-rain-sensor--setup-guide) below.
+> See [Rain Sensor Setup Guide](#-rain-sensor--setup-guide) above.
 
-**Priority 2: Fog Detection** 🌫️
-- Critical (always): Spread <0.5°C + RH>95%
-- Likely: Spread <1.0°C + RH>93% + Wind<3m/s
-- Likely: Spread 1.5-2.5°C + RH>85% + Wind<2m/s
-- Possible: Spread 1.0-1.5°C + RH>90% + Night + Calm
+#### 3. Fog 🌫️ (WMO: fog < 1 km visibility, mist 1–5 km)
+- Dense fog: dew point spread <0.5°C + RH>95%
+- Fog: spread <1.0°C + RH>90% + wind <3 m/s
+- Dense mist (shown as `fog`): spread <1.5°C + RH>90% + wind <1 m/s, at night or when the sun is too weak to burn it off
+- Mist (spread <4°C + RH>85%) only lowers `visibility`; HA has no mist condition
 
-> **Note:** If any condition in Phase 1 is met, evaluation ends immediately.
+#### 4. Sky ☀️☁️
 
----
+**With a solar radiation sensor (daytime):**
+- Cloud cover: the sensor's own `cloud_coverage` attribute if it has one, otherwise estimated:
+  - Clear-sky radiation for the sun height, altitude and date (Ineichen & Perez 2002, Linke turbidity 3)
+  - Clear-sky index k = measured / clear-sky radiation, averaged over 20 minutes (one reading only shows whether the sun disc is covered right now)
+  - Cloud cover from k by Kasten & Czeplak (1980); k ≥ 0.85 counts as clear (haze and sensor calibration)
+- Condition by oktas (eighths of sky, NWS sky cover terms):
+  - 0-2 oktas → `sunny`
+  - 3-5 oktas → `partlycloudy`
+  - 6-8 oktas → `cloudy`
+- The measurement is used as it is; pressure and humidity do not change it
 
-#### ☀️ PHASE 2: Solar Radiation (Real-Time Measurement)
+**Without solar data (no sensor, or night):** a rough pressure guess — there is no WMO rule mapping pressure to sky condition. With a rain sensor the low-pressure ranges show `cloudy` and the sensor decides about precipitation:
+- <990 hPa → `pouring` (or `snowy` / `snowy-rainy` by wet-bulb temperature)
+- 990-1000 hPa → `rainy` (or snow/sleet)
+- 1000-1013 hPa → `cloudy`
+- 1013-1020 hPa → `partlycloudy`
+- ≥1020 hPa → `sunny` / `clear-night`
 
-**Priority 3: Solar Cloudiness Detection**
-- Active during: Daytime + Sun elevation >0° + Radiation >10 W/m²
-- Uses WMO Standards (oktas = eighths of sky):
-  - Transparency ≥75% (0-2 oktas) → `sunny`
-  - Transparency 50-75% (3-4 oktas) → `partlycloudy`
-  - Transparency 12.5-50% (5-7 oktas) → `cloudy`
-  - Transparency <12.5% (8 oktas) → `cloudy` (overcast)
-- Result stored for validation in Phase 5
+then refined by humidity:
+- Precipitation guessed from pressure (no rain sensor) needs RH ≥ 80 % — rain reaching the ground keeps the surface air near saturation; drier air → `cloudy`
+- RH < 50 % → `cloudy` becomes `partlycloudy`
+- RH > 80 % in daytime → one step more cloud (`sunny` → `partlycloudy` → `cloudy`)
+- Humidity never creates or intensifies precipitation, and at night it changes nothing (high night-time RH is the normal result of cooling, not a sign of cloud)
 
----
-
-#### 🌪️ PHASE 3: Pressure Baseline (Always Calculated)
-
-**Priority 5: Pressure-Based Current State**
-- Direct atmospheric pressure mapping (WMO Standards):
-  - <980 hPa → `lightning-rainy` (Deep cyclone)
-  - 980-1000 hPa → `rainy/snowy` (Low pressure)
-  - 1000-1010 hPa:
-    - Falling >2 hPa/3h → `rainy` (Deteriorating)
-    - Otherwise → `cloudy` (Stable)
-  - 1010-1020 hPa → `partlycloudy` (Normal)
-  - ≥1020 hPa → `sunny/clear-night` (High pressure)
-
----
-
-#### 💧 PHASE 4: Humidity Fine-Tuning (No Solar Only)
-
-**Humidity Adjustment**
-- Applied when: Solar sensor not available or nighttime
-- Increases cloudiness based on humidity:
-  - RH >90% + `partlycloudy` → `cloudy`
-  - RH >85% + `sunny/clear` → `partlycloudy`
-- **Note:** Only upgrades cloudiness, never downgrades
-- **Skipped** if solar available (solar data more accurate)
-
----
-
-#### ✅ PHASE 5: Solar Validation (Final Override)
-
-**Solar vs Pressure Comparison**
-- Compares solar measurement with pressure+humidity result
-- If difference ≥1 cloudiness level → Use SOLAR data
-- Solar measurement overrides pressure-based prediction
-- Example: Pressure suggests `cloudy` but solar shows `sunny` → Use `sunny`
-
-> **Important:** Rain sensor determines precipitation, not pressure!
-
----
-
-#### 💨 PHASE 6: Wind Override (High Wind Only)
-
-**Wind Speed Check**
-- Activates when: Wind ≥10.8 m/s (Beaufort Force 6+)
+#### 5. Wind 💨
+- Activates when: mean wind ≥10.8 m/s (Beaufort 6+) or gusts ≥17.2 m/s (Beaufort 8, usual wind-warning level); gusts alone below that do not make a "windy" day
 - Overrides only basic cloudiness:
   - `sunny/clear/partlycloudy` → `windy`
   - `cloudy` → `windy-variant`
-- **Cannot override:** Rain, snow, fog (they have priority)
+- **Cannot override:** rain, snow, fog (they have priority)
 
----
-
-#### 🌙 Universal Post-Processing
-
-Applied to all final conditions:
-- **Night Mode:** Auto-converts `sunny` → `clear-night` after sunset
+#### 🌙 Night
+- `sunny` → `clear-night` after sunset
 
 ### Real-World Examples
 
-**Example 1: Morning - Clear sky, pressure 1025 hPa, solar active**
+**Example 1: Morning - Clear sky, pressure 1025 hPa, solar sensor**
 ```
-PHASE 1: Hard Overrides
-✅ Pressure 1025 hPa (normal) → No exceptional weather
-✅ No rain detected → Skip Priority 1
-✅ Humidity 60%, spread 5°C → No fog, skip Priority 2
-
-PHASE 2: Solar Radiation
-✅ Solar active: 900 W/m² (max 1100) → High transparency
-✅ Solar (Priority 3): "sunny" (WMO: 0-2 oktas)
-
-PHASE 3: Pressure Baseline
-✅ Pressure 1025 hPa → "sunny" (high pressure)
-
-PHASE 4: Humidity Fine-tuning
-✅ Solar available → SKIP humidity (solar more accurate)
-
-PHASE 5: Solar Validation
-✅ Solar "sunny" vs Pressure "sunny" → Agreement
-
-PHASE 6: Wind Check
-✅ Wind 3.5 m/s (< 10.8) → No wind override
+1. Exceptional: 1025 hPa, change +0.4 hPa/3h → no
+2. Rain sensor: 0 mm/h → no
+3. Fog: RH 60 %, spread 5 °C → no
+4. Sky: 1000 W/m² (clear sky 1100) → k 0.91 → 0 % cloud → "sunny"
+5. Wind: 3.5 m/s → no override
 
 Result: SUNNY ☀️ (from solar radiation)
 ```
 
 **Example 2: Afternoon - Light precipitation, temp 1.5°C, RH 97%**
 ```
-PHASE 1: Hard Overrides
-✅ Rain sensor: 2.5 mm/h detected
-✅ Temp 1.5°C, RH 97% → wet-bulb 1.1°C (0.5–1.5°C) → Mixed precipitation
+2. Rain sensor: 2.5 mm/h
+   Temp 1.5 °C, RH 97 % → wet-bulb 1.1 °C (0.5–1.5 °C) → mixed
 
-Result: SNOWY-RAINY 🌨️ (Priority 1, ends evaluation)
-(All other phases skipped - rain sensor is definitive!)
+Result: SNOWY-RAINY 🌨️ (rain sensor decides, later steps skipped)
 ```
 
 **Example 3: Night - Foggy, pressure 1010 hPa**
 ```
-PHASE 1: Hard Overrides
-✅ No rain → Skip Priority 1
-✅ Dewpoint spread 0.8°C, RH 96%, wind 1.5 m/s
-✅ Spread <1.0°C + RH >93% + wind <3m/s → "fog"
+2. Rain sensor: no rain
+3. Fog: spread 0.8 °C < 1.0, RH 96 % > 90, wind 1.5 m/s < 3 → "fog"
 
-Result: FOG 🌫️ (Priority 2, ends evaluation)
-(All other phases skipped - fog detection is definitive!)
+Result: FOG 🌫️ (later steps skipped)
 ```
 
-**Example 4: Day - Cloudy with high humidity, no solar sensor**
+**Example 4: Day - Humid, no solar sensor**
 ```
-PHASE 1: Hard Overrides
-✅ No exceptional weather, no rain, no fog
+4. Sky: no solar sensor
+   Pressure 1016 hPa → "partlycloudy"
+   RH 88 % in daytime → one step more cloud → "cloudy"
+5. Wind: 2.1 m/s → no override
 
-PHASE 2: Solar Radiation
-✅ No solar sensor configured → Skip Priority 3
-
-PHASE 3: Pressure Baseline
-✅ Pressure 1012 hPa → "partlycloudy" (normal)
-
-PHASE 4: Humidity Fine-tuning
-✅ No solar → Use humidity fine-tuning
-✅ RH 92% (high) + "partlycloudy" → Upgrade to "cloudy"
-
-PHASE 5: Solar Validation
-✅ No solar → Skip validation
-
-PHASE 6: Wind Check
-✅ Wind 2.1 m/s (< 10.8) → No wind override
-
-Result: CLOUDY ☁️ (from pressure + humidity adjustment)
+Result: CLOUDY ☁️ (pressure + humidity)
 ```
 
-**Example 5: Evening - After sunset, pressure 1028 hPa**
+**Example 5: Evening - After sunset, pressure 1028 hPa, RH 92 %**
 ```
-PHASE 1: Hard Overrides
-✅ No exceptional weather, no rain, no fog
+4. Sky: night, no solar data
+   Pressure 1028 hPa → "clear-night"
+   Humidity: night → no change (high RH after sunset is normal)
+5. Wind: 4.2 m/s → no override
 
-PHASE 2: Solar Radiation
-✅ Solar = 0 W/m² (night) → Skip Priority 3
-
-PHASE 3: Pressure Baseline
-✅ Pressure 1028 hPa + night → "clear-night" (high)
-
-PHASE 4: Humidity Fine-tuning
-✅ No solar (night) → Use humidity fine-tuning
-✅ RH 55% (low) → No humidity adjustment needed
-
-PHASE 5: Solar Validation
-✅ No solar → Skip validation
-
-PHASE 6: Wind Check
-✅ Wind 4.2 m/s (< 10.8) → No wind override
-
-Result: CLEAR-NIGHT 🌙 (from pressure, no adjustments)
+Result: CLEAR-NIGHT 🌙
 ```
 
 **Example 6: Windy day - Pressure 1015 hPa, wind 12.5 m/s**
 ```
-PHASE 1: Hard Overrides
-✅ No exceptional weather, no rain, no fog
+4. Sky: 550 W/m² (clear sky 700) → k 0.79 → ~50 % cloud (4 oktas) → "partlycloudy"
+5. Wind: mean 12.5 m/s ≥ 10.8 → "partlycloudy" becomes "windy"
 
-PHASE 2: Solar Radiation
-✅ Solar = 450 W/m² (max 700) → Moderate transparency
-✅ Solar (Priority 3): "partlycloudy" (WMO: 3-4 oktas)
-
-PHASE 3: Pressure Baseline
-✅ Pressure 1015 hPa → "partlycloudy" (normal)
-
-PHASE 4: Humidity Fine-tuning
-✅ Solar available → SKIP humidity
-
-PHASE 5: Solar Validation
-✅ Solar "partlycloudy" vs Pressure "partlycloudy" → Agreement
-
-PHASE 6: Wind Check
-✅ Wind 12.5 m/s (≥ 10.8) + condition "partlycloudy"
-✅ Wind override: "partlycloudy" → "windy"
-
-Result: WINDY 💨 (wind override of cloudiness condition)
+Result: WINDY 💨
 ```
+
+---
+
+## 🌡️ Derived Values
+
+| Value | Method |
+|---|---|
+| **Visibility** | From humidity by Gultepe et al. (2006): RH 80 % ≈ 28 km, 90 % ≈ 18 km, 95 % ≈ 10 km, 98 % ≈ 5 km. Fog (< 1 km) and mist (1–5 km) come only from the dew point spread, not from humidity alone. |
+| **UV index** | From the sun height (12.5·sin(elevation)^2.42, Madronich 2007, +10 %/1000 m altitude, WHO) scaled by the clouds measured by the solar sensor. Clear summer noon ≈ 8–10, winter noon ≈ 1. Needs a solar sensor. |
+
+## 🧭 Condition Forecast
+
+**Zambretti** and **Negretti & Zambra** are two versions of the classic
+barometric forecaster: sea-level pressure, 3-hour tendency (steady within
+±1.6 hPa), season and wind direction give one of 26 forecasts from "Settled
+fine" (A) to "Stormy, much rain" (Z). Both use the original scales
+(Zambretti 1–32, Negretti & Zambra slide rule 950–1050 hPa). Pressures beyond
+the scale give the end of the scale ("Exceptional weather" for Negretti).
+
+**Enhanced** (recommended) builds the hourly forecast like this:
+
+| Hours | Source |
+|-------|--------|
+| 0 | The observed current condition |
+| 1–3 | Nowcast: current condition moved gradually with the pressure tendency (Met Office terms: rising/falling 1.6–3.5 hPa, quickly 3.6–6, very rapidly >6 hPa per 3 h) |
+| 4–6 | Linear blend from the nowcast to the barometric forecast |
+| 7+ | Mean of Zambretti and Negretti & Zambra (equal weights — neither has been shown to be better) |
+
+A barometric forecast covers about the next 12 hours, so the forecast for
+hour *h* uses the pressure reading predicted for *h − 12* (the measured
+pressure trend continues with damping and levels off — learned from your
+station's own pressure history once enough data exists). Rain codes are capped to
+"Fairly fine" for the first 6 hours only when the air is clearly too dry
+(cloud cover < 25 % and RH < 50 %, or RH < 35 % without a cloud measurement).
+
+A barometer cannot forecast thunderstorms (they need convection), so the
+"stormy" forecasts are shown as heavy rain (`pouring`); `lightning-rainy`
+comes only from the convective risk check.
+
+**Precipitation probability** is a general value per forecast (from 5 % for
+"Settled fine" to 95 % for "Stormy, much rain"), not tuned to a station. The
+first hours start from the weather observed now (sunny 5 %, partly cloudy 15 %,
+cloudy 30 %, raining 90 %), follow the pressure tendency and pass into the
+barometric value by hour 6. The daily value is the highest hourly value of the
+daytime hours (07–19 h), pulled towards the climate for days 2–3. With a rain
+sensor the probabilities are calibrated by your station's own record (see
+Forecast Verification).
+
+**Daily condition:** precipitation wins if it lasts at least 2 daytime hours
+(a single hour of downpour shows `rainy`, any thunderstorm hour shows
+`lightning-rainy`); otherwise the most frequent daytime condition, afternoon
+hours counted double.
 
 ---
 
@@ -473,6 +387,21 @@ Weather entity attributes:
 `sensor.local_forecast_enhanced` → `accuracy_estimate` shows the measured
 accuracy (e.g. `±1.2 °C`) once 48 predictions were verified.
 
+The integration also learns from its own sensors, all offline:
+
+| What | Needs | How |
+|------|-------|-----|
+| **Precipitation probability** | Rain sensor | Each hourly probability is checked against the rain sensor: did it rain in that hour? Per lead time and 10 % probability band, the general value is blended with how often it really rained here (after 30 checks per band; the general value keeps the weight of 50 checks). Hours at ≤ 2 °C are not judged (unheated gauges miss snow). |
+| **Days 2–3 probability** | — / rain sensor | A barometer has little skill beyond ~24 h, so the daily probability is pulled towards the climate: tomorrow keeps 85 %, the day after 70 % of the forecast value, the rest is the station's share of wet days (learned from the rain sensor after 14 days), or 50 % ("unknown") without one. |
+| **Pressure trend** | — | Every hour the pressure and its 3-hour tendency are stored; 3, 6, 12 and 24 h later the change that really followed is compared with a straight continuation. The learned share replaces the default damping as samples accumulate. |
+
+| Attribute | Meaning |
+|-----------|---------|
+| `rain_verification_samples` | Number of checked precipitation predictions |
+| `rain_brier_score` / `rain_brier_score_uncorrected` | Brier score of the shown / general probabilities (0 = perfect, lower is better; 0.25 = always saying 50 %) |
+| `station_wet_day_share` | Share of days with measured precipitation |
+| `pressure_trend_persistence` | How much of a 3-hour tendency continued after 3/6/12/24 h (1 = fully) |
+
 ---
 
 ## 🚀 Installation
@@ -504,25 +433,29 @@ accuracy (e.g. `±1.2 °C`) once 48 predictions were verified.
 1. **Add Integration** - Search "Local Weather Forecast"
 2. **Select Sensors:**
    - Pressure sensor (required)
-   - Temperature, humidity (recommended)
-   - Optional: wind, rain, solar radiation
+   - Temperature (recommended)
+   - Optional: wind direction, wind speed
 3. **Configure Location:**
-   - Elevation (auto-detected from HA)
-   - Hemisphere (auto-detected)
+   - Elevation (default from Home Assistant)
+   - Pressure type: station pressure (QFE) or sea-level (QNH)
+   - Hemisphere (auto-detected from Home Assistant's latitude)
 4. **Choose Forecast Model:**
-   - **Enhanced Dynamic** (recommended) - Most accurate
+   - **Enhanced Dynamic** (recommended) - combines both models
    - Zambretti - Traditional algorithm
    - Negretti & Zambra - Classic method
 5. Done! ✅
+6. **Add humidity, wind gust, rain and solar sensors** under **Configure** (below) — they are not offered in the first setup step
 
 ### Options (Can Change Anytime)
 
 Go to **Settings** → **Integrations** → **Local Weather Forecast** → **Configure**
 
+- Add/remove sensors (humidity, wind gust, rain, solar radiation and the others)
 - Change forecast model
-- Add/remove optional sensors
-- Adjust pressure sensor type
-- Update elevation
+- Adjust pressure type (QFE/QNH) and elevation
+- Hemisphere
+- Language of the forecast texts
+- Enable/disable the weather entity
 
 ---
 
@@ -616,13 +549,7 @@ More examples in **[WEATHER_CARDS.md](WEATHER_CARDS.md)**
 
 ### Weather Entity Shows Wrong Condition
 
-**Remember 6-Phase System:**
-- **Phase 1:** Exceptional weather (Priority 0), Rain sensor (Priority 1), Fog detection (Priority 2) override ALL
-- **Phase 2:** Solar radiation cloudiness detection (Priority 3) - if daytime + sensor available
-- **Phase 3:** Pressure-based baseline (Priority 5) - always calculated
-- **Phase 4:** Humidity fine-tuning - only if solar NOT available
-- **Phase 5:** Solar validation - compares solar vs pressure+humidity
-- **Phase 6:** Wind override - for high winds (≥10.8 m/s)
+**Remember the order** (first match wins): exceptional → rain sensor → fog → sky (solar, else pressure + humidity) → wind.
 
 **Check Logs:**
 Enable debug logging to see decision process:
@@ -635,44 +562,16 @@ logger:
 
 **Look for these log messages:**
 
-**PHASE 1 - Hard Overrides:**
-- `⚠️ EXCEPTIONAL WEATHER: Hurricane-force` - Priority 0 (extreme low pressure)
-- `⚠️ EXCEPTIONAL WEATHER: Extreme high pressure` - Priority 0 (extreme high)
-- `⚠️ EXCEPTIONAL WEATHER: Bomb cyclone` - Priority 0 (rapid change)
-- `🧊 HAIL RISK: Severe thunderstorm` - Priority 0 (hail conditions)
-- `Weather: SNOW precipitation detected` - Priority 1 (rain sensor + wet-bulb ≤ 0.5°C)
-- `Weather: MIXED precipitation detected` - Priority 1 (rain sensor + wet-bulb 0.5–1.5°C)
+- `⚠️ EXCEPTIONAL WEATHER: Hurricane-force low pressure` / `Storm-rate pressure change` - step 1
+- `Weather: ⚠️ HAIL-FAVORABLE conditions detected!` - hail conditions present
+- `Weather: Rain detected - temp=…` / `Weather: Heavy rain (POURING) detected` - step 2
 - `PrecipType: T=…, RH=…, Tw=… → snow/mixed/rain` - precipitation type decision
-- `Weather: FOG (CRITICAL)` - Priority 2 (critical fog)
-- `Weather: FOG (LIKELY)` - Priority 2 (likely fog)
-
-**PHASE 2 - Solar Radiation:**
-- `Weather: Solar HIGH CONFIDENCE → clear skies` - Priority 3 (≥75% transparency)
-- `Weather: Solar MEDIUM CONFIDENCE → scattered clouds` - Priority 3 (50-75%)
-- `Weather: Solar LOW CONFIDENCE → mostly cloudy` - Priority 3 (12.5-50%)
-- `Weather: Solar OVERCAST` - Priority 3 (<12.5%)
-- `Weather: Solar radiation too low` - Skipped (twilight/night)
-
-**PHASE 3 - Pressure Baseline:**
-- `Weather: PRIORITY 5 - Current state from pressure: sunny` - Pressure ≥1020 hPa
-- `Weather: PRIORITY 5 - Current state from pressure: rainy` - Pressure <1000 hPa
-- `Weather: PRIORITY 5 - Current state from pressure: cloudy` - Pressure 1000-1010 hPa
-- `Weather: PRIORITY 5 - Current state from pressure: partlycloudy` - Pressure 1010-1020 hPa
-
-**PHASE 4 - Humidity Fine-tuning:**
-- `Weather: PHASE 3 - SKIPPING humidity` - Solar active (solar more accurate)
-- `Weather: PHASE 3 - Humidity adjustment:` - Applied (night/no solar)
-- `Weather: PHASE 3 - No humidity adjustment needed` - RH too low for adjustment
-
-**PHASE 5 - Solar Validation:**
-- `Weather: PHASE 4 - Solar FINAL OVERRIDE!` - Solar overrode pressure+humidity
-- `Weather: PHASE 4 - Solar validation: ... agreement` - Solar and pressure agree
-- `Weather: No solar radiation available` - Skipped (no sensor/night)
-
-**PHASE 6 - Wind Override:**
-- `Weather: PHASE 5 - Wind override → windy` - Wind ≥10.8 m/s + clear/partly cloudy
-- `Weather: PHASE 5 - Wind override → windy-variant` - Wind ≥10.8 m/s + cloudy
-- `Weather: PHASE 5 - Strong wind detected ... NOT overriding` - Wind high but precipitation/fog
+- `Weather: FOG (…)` / `Weather: MIST (not fog)` - step 3
+- `Weather: SOLAR → sunny|partlycloudy|cloudy (cloud cover N % = X oktas)` - step 4 with solar sensor
+- `Weather: PRESSURE → …` - step 4 pressure guess
+- `Weather: PHASE 3 - Humidity fine-tuning: A → B (RH=…)` - step 4 humidity refinement
+- `Weather: PHASE 4 - Wind override → windy|windy-variant` - step 5
+- `Weather: PHASE 4 - Strong wind detected … NOT overriding` - wind high but precipitation/fog
 
 ---
 
@@ -681,6 +580,7 @@ logger:
 - **[CHANGELOG.md](CHANGELOG.md)** - Version history
 - **[WEATHER_CARDS.md](WEATHER_CARDS.md)** - Lovelace examples
 - **[CONTRIBUTING.md](CONTRIBUTING.md)** - Development guide
+- **[ADDING_LANGUAGE.md](ADDING_LANGUAGE.md)** - How to add a translation
 
 ---
 
@@ -701,7 +601,7 @@ MIT License - See [LICENSE](LICENSE) file
 ## 🙏 Credits
 
 - Original inspiration: [@HAuser1234](https://github.com/HAuser1234)
-- Zambretti algorithm: Negretti & Zambra (1920s)
+- Zambretti forecaster: Negretti & Zambra (1915); slide-rule algorithm after beteljuice
 - Modern implementation: [@wajo666](https://github.com/wajo666)
 
 ---

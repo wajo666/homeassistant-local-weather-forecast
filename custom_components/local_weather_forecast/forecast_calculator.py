@@ -12,7 +12,6 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 import logging
-import math
 from typing import TypedDict
 
 from homeassistant.core import HomeAssistant
@@ -25,8 +24,9 @@ from .const import (
     PRESSURE_TREND_FALLING,
     PRESSURE_TREND_RISING,
 )
-from .zambretti import calculate_zambretti_forecast
-from .forecast_mapping import map_forecast_to_condition, ZAMBRETTI_LETTER_TO_CODE
+from .zambretti import calculate_zambretti_forecast, zambretti_wind_factors
+from .combined_model import BAROMETRIC_LEAD_HOURS
+from .forecast_mapping import map_forecast_to_condition, forecast_code_to_letter
 from .calculations import classify_precipitation_type
 
 
@@ -52,6 +52,25 @@ class Forecast(TypedDict, total=False):
     native_apparent_temp: float | None  # Native unit apparent temperature
 
 _LOGGER = logging.getLogger(__name__)
+
+
+# HA conditions that can be shown as the observed current condition
+OBSERVED_CONDITIONS = frozenset({
+    "clear-night", "cloudy", "exceptional", "fog", "hail", "lightning",
+    "lightning-rainy", "partlycloudy", "pouring", "rainy", "snowy",
+    "snowy-rainy", "sunny", "windy", "windy-variant",
+})
+
+# Chance of precipitation in the coming hours given the weather observed now
+# (general values for any location). The nowcast hours start from this and
+# follow the pressure tendency; the offset fades out by hour 6, where the
+# barometric forecast takes over.
+OBSERVED_RAIN_PROBABILITY = {
+    "sunny": 5, "clear-night": 5, "partlycloudy": 15, "windy": 15,
+    "cloudy": 30, "windy-variant": 30, "fog": 20,
+    "rainy": 90, "snowy": 90, "snowy-rainy": 90, "pouring": 95,
+    "lightning-rainy": 95, "lightning": 80, "hail": 95,
+}
 
 
 class PressureModel:
@@ -89,6 +108,9 @@ class PressureModel:
             self.change_rate_1h = pressure_change_3h / 3.0  # Convert to hourly rate
         self.smoothing_factor = smoothing_factor
         self.damping_factor = damping_factor
+        # Learned persistence of the tendency at this station
+        # ({lead hours: (factor, weight)}, forecast verification); None = default
+        self.persistence: dict[int, tuple[float, float]] | None = None
 
         # Backwards compatibility aliases for old tests
         self.current = current_pressure
@@ -110,18 +132,14 @@ class PressureModel:
         if hours_ahead == 0:
             return self.current_pressure
 
-        # Apply exponentially damped change rate
-        total_change = 0.0
-        current_rate = self.change_rate_1h
-
-        for hour in range(hours_ahead):
-            total_change += current_rate
-            # Dampen the rate for next hour
-            current_rate *= self.damping_factor
+        total_change = self.change_rate_1h * hours_ahead * self._persistence_factor(hours_ahead)
 
         # Apply realistic limits to prevent unrealistic forecasts
         # Maximum change: ±20 hPa over 24 hours (scales proportionally)
-        max_change = 20.0 * (hours_ahead / 24.0)  # Scale linearly with time
+        # The measured tendency itself may always continue for the first
+        # hours (up to 3.1.30 a -4 hPa/3h fall was cut to -2.5 hPa after 3 h);
+        # beyond that 20 hPa per 24 h, at most 25 hPa in total.
+        max_change = min(25.0, max(20.0 * hours_ahead / 24.0, abs(self.change_rate_1h) * hours_ahead))
         total_change = max(-max_change, min(max_change, total_change))
 
         predicted = self.current_pressure + total_change
@@ -140,24 +158,58 @@ class PressureModel:
 
         return result
 
-    def get_trend(self, hours_ahead: int) -> str:
-        """Get pressure trend description.
+    def _default_factor(self, hours: float) -> float:
+        """Share of a straight continuation kept by the damped trend (≤ 1)."""
+        d = self.damping_factor
+        n = max(1, int(round(hours)))
+        return (1 - d ** n) / ((1 - d) * n) if d < 1 else 1.0
 
-        Args:
-            hours_ahead: Hours into the future
-
-        Returns:
-            Trend string: 'rising', 'falling', or 'steady'
-        """
-        future_pressure = self.predict(hours_ahead)
-        change = future_pressure - self.current_pressure
-
-        if change > PRESSURE_TREND_RISING:
-            return "rising"
-        elif change < PRESSURE_TREND_FALLING:
-            return "falling"
+    def _persistence_factor(self, hours: int) -> float:
+        """Default damping, blended with the persistence learned at this station."""
+        default = self._default_factor(hours)
+        learned = self.persistence
+        if not learned:
+            return default
+        # (lead, factor, weight) points, with "trend fully present now" at 0 h
+        points = [(0, 1.0, 1.0)] + sorted(
+            (lead, f, w) for lead, (f, w) in learned.items()
+        )
+        lead, factor, weight = points[-1]
+        if hours >= lead:
+            # beyond the last learned lead the trend keeps fading like the default
+            factor *= default / self._default_factor(lead)
         else:
-            return "steady"
+            for (h0, f0, w0), (h1, f1, w1) in zip(points, points[1:]):
+                if h0 <= hours <= h1:
+                    t = (hours - h0) / (h1 - h0)
+                    factor = f0 + t * (f1 - f0)
+                    weight = w0 + t * (w1 - w0)
+                    break
+        return weight * factor + (1 - weight) * default
+
+    def tendency_3h(self, hours_ahead: int) -> float:
+        """Predicted 3-hour pressure tendency at hours_ahead (hPa per 3 h).
+
+        The barometric forecasters (Zambretti, Negretti & Zambra) take the
+        3-hour tendency, not the change since now: hour 0 is the measured
+        tendency, later hours P(h) - P(h-3), with the measured tendency
+        standing in for the hours before now.
+        """
+        if hours_ahead <= 0:
+            return self.change_rate_3h
+        if hours_ahead >= 3:
+            return self.predict(hours_ahead) - self.predict(hours_ahead - 3)
+        past_part = self.change_rate_3h * (3 - hours_ahead) / 3.0
+        return (self.predict(hours_ahead) - self.current_pressure) + past_part
+
+    def get_trend(self, hours_ahead: int) -> str:
+        """Pressure trend ('rising', 'falling', 'steady') from the 3-hour tendency."""
+        change = self.tendency_3h(hours_ahead)
+        if change >= PRESSURE_TREND_RISING:
+            return "rising"
+        if change <= PRESSURE_TREND_FALLING:
+            return "falling"
+        return "steady"
 
 
 class TemperatureModel:
@@ -262,7 +314,8 @@ class ZambrettiForecaster:
         pressure: float,
         wind_direction: int,
         pressure_change: float,
-        wind_speed: float = 0.0
+        wind_speed: float = 0.0,
+        hemisphere: str = "north",
     ) -> tuple[str, int, str]:
         """Calculate Zambretti forecast for specific conditions.
 
@@ -275,34 +328,8 @@ class ZambrettiForecaster:
         Returns:
             Tuple of (forecast_text, forecast_number, letter_code)
         """
-        # Calculate wind factor (0-2 based on direction)
-        # North (0): 2, East (90): 0, South (180): 1, West (270): 0
-        if 315 <= wind_direction or wind_direction < 45:
-            wind_fak = 2  # North
-        elif 135 <= wind_direction < 225:
-            wind_fak = 1  # South
-        else:
-            wind_fak = 0  # East/West
-
-        # Wind speed factor (0-2 based on beaufort scale approximation)
-        # 0-1 m/s: 0, 1-3 m/s: 1, >3 m/s: 2
-        if wind_speed < 1.0:
-            speed_fak = 0
-        elif wind_speed < 3.0:
-            speed_fak = 1
-        else:
-            speed_fak = 2
-
-        # Wind direction text (not used in calculation but needed for API)
-        if 315 <= wind_direction or wind_direction < 45:
-            dir_text = "N"
-        elif 45 <= wind_direction < 135:
-            dir_text = "E"
-        elif 135 <= wind_direction < 225:
-            dir_text = "S"
-        else:
-            dir_text = "W"
-
+        wind_fak, speed_fak = zambretti_wind_factors(wind_direction, wind_speed, hemisphere)
+        dir_text = get_wind_dir_text(wind_direction)
         wind_data = [wind_fak, wind_direction, dir_text, speed_fak]
 
         # Run Zambretti algorithm
@@ -311,7 +338,8 @@ class ZambrettiForecaster:
             p0=pressure,
             pressure_change=pressure_change,
             wind_data=wind_data,
-            lang_index=get_language_index(self.hass)
+            lang_index=get_language_index(self.hass),
+            hemisphere=hemisphere,
         )
 
         # Result is [forecast_text, forecast_number, letter_code]
@@ -399,8 +427,9 @@ class RainProbabilityCalculator:
     Uses forecast code (0-25) which is model-independent.
     """
 
-    # Universal forecast code to base rain probability mapping (0-25)
-    # Based on forecast conditions: 0-5 (fine) = low, 6-15 (mixed) = medium, 16-25 (poor) = high
+    # Forecast code (0-25) to precipitation chance: rises with the code from
+    # "Settled fine" to "Stormy, much rain". General values for any location:
+    # the chance of precipitation the forecast text describes, not tuned to a station
     # Same mapping applies to Zambretti, Negretti, and Enhanced models
     CODE_RAIN_PROB = {
         0: 5, 1: 10, 2: 15, 3: 20, 4: 25, 5: 30,           # 0-5: Settled fine to fairly fine
@@ -423,14 +452,13 @@ class RainProbabilityCalculator:
         UNIVERSAL calculation for all forecast models (Zambretti/Negretti/Enhanced).
         
         Based on:
-        - Forecast code (0-25) - MODEL INDEPENDENT
-        - Pressure level and change
-        - Pressure trend direction
+        - Forecast code (0-25) - MODEL INDEPENDENT (it already includes the
+          pressure level and tendency)
 
         Args:
-            current_pressure: Current pressure in hPa
-            future_pressure: Forecasted pressure in hPa
-            pressure_trend: Trend string (not used currently)
+            current_pressure: Not used (kept for compatibility)
+            future_pressure: Not used (kept for compatibility)
+            pressure_trend: Not used (kept for compatibility)
             forecast_code: Universal forecast code (0-25)
             forecast_letter: Letter code (deprecated, for backward compatibility)
 
@@ -444,72 +472,18 @@ class RainProbabilityCalculator:
             50  # Default middle value if code unknown
         )
 
-        # Adjust for absolute pressure level
-        # Very low pressure = unstable, high rain likelihood
-        # High pressure = anticyclone = stable, dry weather
-        if future_pressure < 990:
-            base_prob = min(100, base_prob + 25)
-        elif future_pressure < 1000:
-            base_prob = min(100, base_prob + 15)
-        elif future_pressure < 1010:
-            base_prob = min(100, base_prob + 5)
-        elif future_pressure > 1035:  # Strong anticyclone
-            base_prob = max(0, base_prob - 25)  # Very dry
-        elif future_pressure > 1030:  # Anticyclone
-            base_prob = max(0, base_prob - 20)
-        elif future_pressure > 1025:  # High pressure
-            base_prob = max(0, base_prob - 15)
-
-        # Adjust for pressure change (trend)
-        pressure_change = future_pressure - current_pressure
-
-        # Rapidly falling pressure = incoming bad weather
-        if pressure_change < -5:
-            base_prob = min(100, base_prob + 20)
-        elif pressure_change < -3:
-            base_prob = min(100, base_prob + 15)
-        elif pressure_change < PRESSURE_TREND_FALLING:
-            base_prob = min(100, base_prob + 5)
-        # Stable pressure in anticyclone = very dry
-        elif pressure_change > 5:
-            base_prob = max(0, base_prob - 20)
-        elif pressure_change > 3:
-            base_prob = max(0, base_prob - 15)
-        elif pressure_change > PRESSURE_TREND_RISING:
-            base_prob = max(0, base_prob - 5)
-        # Very stable anticyclone (minimal change, high pressure)
-        elif abs(pressure_change) < 0.5 and future_pressure > 1030:
-            base_prob = max(0, base_prob - 15)  # Additional reduction for stable anticyclone
-
+        # The forecast code already contains the pressure level and the
+        # tendency (Zambretti/Negretti formulas). Up to 3.1.30 both were added
+        # again here (up to +45 % / -45 %), which pushed most rain codes to
+        # 100 % and anticyclone codes to 0 %.
         # Clamp to 0-100
         result = max(0, min(100, base_prob))
 
         _LOGGER.debug(
-            f"RainProb: code={forecast_code} → {result}% "
-            f"(P={future_pressure:.1f}hPa, ΔP={pressure_change:+.1f}, base={RainProbabilityCalculator.CODE_RAIN_PROB.get(forecast_code, 50)}%)"
+            f"RainProb: code={forecast_code} → {result}%"
         )
 
         return result
-
-
-def get_beaufort_scale(wind_speed_ms: float) -> int:
-    """Convert wind speed (m/s) to Beaufort scale factor.
-    
-    Args:
-        wind_speed_ms: Wind speed in meters per second
-        
-    Returns:
-        Beaufort factor (0-2):
-        - 0: Calm to light breeze (0-5.5 m/s, Beaufort 0-3)
-        - 1: Moderate breeze (5.5-10.8 m/s, Beaufort 4-5)
-        - 2: Strong breeze+ (>10.8 m/s, Beaufort 6+)
-    """
-    if wind_speed_ms < 5.5:
-        return 0
-    elif wind_speed_ms < 10.8:
-        return 1
-    else:
-        return 2
 
 
 def get_wind_dir_text(wind_direction: int) -> str:
@@ -600,6 +574,10 @@ class HourlyForecastGenerator:
     ) -> list[Forecast]:
         """Generate hourly forecasts, with the learned temperature correction.
 
+        If ``rain_probability_correction`` is set, the general precipitation
+        probability is calibrated by the station's verified forecasts (raw
+        value kept in ``raw_precipitation_probability``).
+
         If ``temperature_correction`` is set (forecast verification), each
         hour's temperature is corrected by the station-specific error learned
         for that lead time and hour of day. The uncorrected value is kept in
@@ -607,15 +585,27 @@ class HourlyForecastGenerator:
         """
         forecasts = self._generate_raw(hours_count, interval_hours)
         correction = getattr(self, "temperature_correction", None)
-        if not correction or not forecasts:
+        rain_correction = getattr(self, "rain_probability_correction", None)
+        if not (correction or rain_correction) or not forecasts:
             return forecasts
         hour0 = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
         for f in forecasts:
             try:
                 target = datetime.fromisoformat(f["datetime"])
                 lead = round((target - hour0).total_seconds() / 3600)
-                corr = correction(lead, target)
             except (KeyError, TypeError, ValueError):
+                continue
+            prob = f.get("precipitation_probability")
+            if rain_correction and prob is not None and lead >= 1:
+                calibrated = rain_correction(lead, prob)
+                if calibrated != prob:
+                    f["raw_precipitation_probability"] = prob
+                    f["precipitation_probability"] = int(round(calibrated))
+            if not correction:
+                continue
+            try:
+                corr = correction(lead, target)
+            except (TypeError, ValueError):
                 continue
             if not corr:
                 continue
@@ -630,6 +620,17 @@ class HourlyForecastGenerator:
                 if f.get(key) is not None:
                     f[key] = round(f[key] + corr, 1)
         return forecasts
+
+    def _hemisphere(self) -> str:
+        """Station hemisphere ("north"/"south"), from the temperature model inputs."""
+        return getattr(self.temperature_model, "hemisphere", "north") or "north"
+
+    def _wind_data(self) -> list:
+        """Wind data for the barometric forecasters: [wind_fak, direction, text, speed_fak]."""
+        wind_fak, speed_fak = zambretti_wind_factors(
+            self.wind_direction, self.wind_speed, self._hemisphere()
+        )
+        return [wind_fak, self.wind_direction, get_wind_dir_text(self.wind_direction), speed_fak]
 
     def _generate_raw(
         self,
@@ -649,7 +650,7 @@ class HourlyForecastGenerator:
         # v3.1.12: Use ENHANCED ORCHESTRATION if ENHANCED model selected
         # ═══════════════════════════════════════════════════════════════
         if self.forecast_model == FORECAST_MODEL_ENHANCED and interval_hours == 1:
-            _LOGGER.debug("🎯 Using ENHANCED orchestration: Persistence → WMO Simple → TIME DECAY")
+            _LOGGER.debug("🎯 Using ENHANCED orchestration: Persistence → WMO Simple → barometric")
             return self._generate_with_orchestration(hours_count)
         
         # ═══════════════════════════════════════════════════════════════
@@ -670,15 +671,20 @@ class HourlyForecastGenerator:
             # ═══════════════════════════════════════════════════════════════
             # v3.1.12: Use weather-aware temperature model for ALL models
             # ═══════════════════════════════════════════════════════════════
-            # Calculate pressure change for forecast code determination
-            pressure_change = future_pressure - self.pressure_model.current_pressure
+            # A barometric forecast covers about the next 12 h: the forecast valid
+            # at this hour comes from the (predicted) reading 12 h earlier, with
+            # its 3-hour tendency
+            issue_hour = max(0, hour_offset - BAROMETRIC_LEAD_HOURS)
+            issue_pressure = self.pressure_model.predict(issue_hour)
+            pressure_change = self.pressure_model.tendency_3h(issue_hour)
 
             # Get Zambretti forecast for this hour
             zambretti_result = self.zambretti.forecast_hour(
-                pressure=future_pressure,
+                pressure=issue_pressure,
                 wind_direction=self.wind_direction,
                 pressure_change=pressure_change,
-                wind_speed=self.wind_speed
+                wind_speed=self.wind_speed,
+                hemisphere=self._hemisphere(),
             )
 
             zambretti_text, zambretti_num, zambretti_letter = zambretti_result
@@ -691,19 +697,15 @@ class HourlyForecastGenerator:
                 try:
                     from .negretti_zambra import calculate_negretti_zambra_forecast
                     from .language import get_language_index
-                    from .const import CONF_HEMISPHERE, DEFAULT_HEMISPHERE
 
                     lang_index = get_language_index(self.hass)
 
-                    # Get hemisphere from config
-                    hemisphere = DEFAULT_HEMISPHERE
-                    if hasattr(self, 'config_entry') and hasattr(self, 'config_entry') and getattr(self, 'config_entry', None):
-                        hemisphere = getattr(self, 'config_entry').data.get(CONF_HEMISPHERE, DEFAULT_HEMISPHERE)
+                    hemisphere = self._hemisphere()
 
                     negretti_result = calculate_negretti_zambra_forecast(
-                        future_pressure,
+                        issue_pressure,
                         pressure_change,
-                        [self.wind_speed, self.wind_direction, "N", 0],  # wind_data
+                        self._wind_data(),
                         lang_index,
                         self.elevation,
                         hemisphere
@@ -760,27 +762,16 @@ class HourlyForecastGenerator:
                     
                     forecast_num = forecast_result[1]
                     
-                    # Get letter code for rain probability
-                    from .forecast_mapping import ZAMBRETTI_LETTER_TO_CODE
-                    forecast_letter = None
-                    for letter, code in ZAMBRETTI_LETTER_TO_CODE.items():
-                        if code == forecast_num:
-                            forecast_letter = letter
-                            break
-                    if not forecast_letter:
-                        forecast_letter = "A"  # Fallback
+                    forecast_letter = forecast_code_to_letter(forecast_num)
                     
                     _LOGGER.debug(
                         f"🔒 Hour 0: PERSISTENCE → code={forecast_num}, "
-                        f"letter={forecast_letter}, confidence=98%"
+                        f"letter={forecast_letter}"
                     )
                     
                 elif negretti_letter:
-                    # ✅ USE COMBINED MODEL MODULE WITH TIME DECAY (v3.1.12)
-                    from .combined_model import (
-                        calculate_combined_forecast_with_time,
-                        calculate_combined_rain_probability
-                    )
+                    # ✅ USE COMBINED MODEL MODULE (Zambretti + Negretti mean)
+                    from .combined_model import calculate_combined_forecast_with_time
 
                     (
                         forecast_num,
@@ -790,35 +781,14 @@ class HourlyForecastGenerator:
                     ) = calculate_combined_forecast_with_time(
                         zambretti_result=["", zambretti_num],  # ✅ SIMPLIFIED: [text, code]
                         negretti_result=["", negretti_num],    # ✅ SIMPLIFIED: [text, code]
-                        current_pressure=future_pressure,
+                        current_pressure=issue_pressure,
                         pressure_change=pressure_change,
-                        hours_ahead=hour_offset,  # ✅ NEW: TIME DECAY based on forecast horizon
+                        hours_ahead=hour_offset,  # horizon (dry-air check)
                         source=f"HourlyForecast_h{hour_offset}"
                     )
 
-                    # forecast_letter determined from code for rain probability
-                    from .forecast_mapping import ZAMBRETTI_LETTER_TO_CODE
-                    # Reverse lookup: code → letter (for rain probability calculation)
-                    forecast_letter = None
-                    for letter, code in ZAMBRETTI_LETTER_TO_CODE.items():
-                        if code == forecast_num:
-                            forecast_letter = letter
-                            break
-                    if not forecast_letter:
-                        forecast_letter = "A"  # Fallback
+                    forecast_letter = forecast_code_to_letter(forecast_num)
 
-                    # ✅ FIXED: Ensure letter codes are not None before calculating probability
-                    # If either letter is None, use fallback values
-                    safe_zambretti_letter = zambretti_letter if zambretti_letter else "M"
-                    safe_negretti_letter = negretti_letter if negretti_letter else "M"
-
-                    # Calculate combined rain probability
-                    combined_rain = calculate_combined_rain_probability(
-                        zambretti_letter=safe_zambretti_letter,
-                        negretti_letter=safe_negretti_letter,
-                        zambretti_weight=zambretti_weight,
-                        negretti_weight=negretti_weight
-                    )
                 else:
                     # Fallback to Zambretti if Negretti unavailable
                     forecast_letter = zambretti_letter
@@ -1065,14 +1035,43 @@ class HourlyForecastGenerator:
         _LOGGER.debug(f"Fallback time check: hour={hour} → is_night={is_night}")
         return is_night
 
+    def _barometric_by_hour(
+        self, hours_count: int, hemisphere: str, lang_index: int, current: tuple
+    ) -> dict[int, tuple[list, list]]:
+        """Zambretti/Negretti results per issue hour from the pressure model."""
+        from .negretti_zambra import calculate_negretti_zambra_forecast
+
+        results: dict[int, tuple[list, list]] = {
+            0: ([current[0][0], current[0][1]], [current[1][0], current[1][1]])
+        }
+        for issue_hour in range(1, max(0, hours_count - BAROMETRIC_LEAD_HOURS) + 1):
+            pressure = self.pressure_model.predict(issue_hour)
+            tendency = self.pressure_model.tendency_3h(issue_hour)
+            z = self.zambretti.forecast_hour(
+                pressure=pressure,
+                wind_direction=self.wind_direction,
+                pressure_change=tendency,
+                wind_speed=self.wind_speed,
+                hemisphere=hemisphere,
+            )
+            try:
+                n = calculate_negretti_zambra_forecast(
+                    pressure, tendency, self._wind_data(), lang_index,
+                    self.elevation, hemisphere,
+                )
+            except Exception:  # noqa: BLE001 - keep the forecast going
+                n = z
+            results[issue_hour] = ([z[0], z[1]], [n[0], n[1]])
+        return results
+
     def _generate_with_orchestration(self, hours_count: int) -> list[Forecast]:
         """Generate forecast using ENHANCED orchestration (v3.1.12).
         
         Orchestration Strategy:
-        - Hour 0: Persistence (98% accuracy)
-        - Hours 1-3: WMO Simple nowcasting (90% accuracy)
-        - Hours 4-6: Blended WMO→TIME DECAY transition
-        - Hours 7+: Zambretti/Negretti with TIME DECAY
+        - Hour 0: Persistence (current observed condition)
+        - Hours 1-3: WMO Simple nowcast (current condition + pressure tendency)
+        - Hours 4-6: Blended WMO → barometric transition
+        - Hours 7+: Zambretti/Negretti ensemble (mean)
         
         Args:
             hours_count: Number of hours to forecast
@@ -1082,27 +1081,19 @@ class HourlyForecastGenerator:
         """
         from .combined_model import generate_enhanced_hourly_forecast
         from .language import get_language_index
-        from .const import CONF_HEMISPHERE, DEFAULT_HEMISPHERE
         
         # Get language index
         lang_index = get_language_index(self.hass)
         
-        # Get hemisphere from config
-        hemisphere = DEFAULT_HEMISPHERE
-        try:
-            config_entries = self.hass.config_entries.async_entries("local_weather_forecast")
-            if config_entries:
-                hemisphere = config_entries[0].data.get(CONF_HEMISPHERE, DEFAULT_HEMISPHERE)
-        except (AttributeError, TypeError, IndexError):
-            # In tests, config_entries might be a Mock or unavailable
-            pass
-        
+        hemisphere = self._hemisphere()
+
         # Get Zambretti and Negretti forecasts for the orchestration
         zambretti_result = self.zambretti.forecast_hour(
             pressure=self.pressure_model.current_pressure,
             wind_direction=self.wind_direction,
             pressure_change=self.pressure_model.change_rate_3h,
-            wind_speed=self.wind_speed
+            wind_speed=self.wind_speed,
+            hemisphere=hemisphere,
         )
         
         # Get Negretti forecast
@@ -1113,12 +1104,7 @@ class HourlyForecastGenerator:
             negretti_data = calculate_negretti_zambra_forecast(
                 p0=self.pressure_model.current_pressure,
                 pressure_change=self.pressure_model.change_rate_3h,
-                wind_data=[
-                    get_beaufort_scale(self.wind_speed),
-                    self.wind_direction,
-                    get_wind_dir_text(self.wind_direction),
-                    0
-                ],
+                wind_data=self._wind_data(),
                 elevation=self.elevation,
                 hemisphere=hemisphere,
                 lang_index=lang_index
@@ -1144,6 +1130,15 @@ class HourlyForecastGenerator:
             "condition": self.current_condition or "unknown",
             "zambretti_result": [zambretti_result[0], zambretti_result[1]],
             "negretti_result": negretti_result,
+            # Barometric forecasts from the extrapolated pressure (issue hour →
+            # (Zambretti, Negretti)) and the pressure curve of the same model
+            "barometric_by_hour": self._barometric_by_hour(
+                hours_count, hemisphere, lang_index,
+                (zambretti_result, negretti_result),
+            ),
+            "pressure_by_hour": {
+                h: self.pressure_model.predict(h) for h in range(hours_count + 1)
+            },
             "temperature_trend": self.temperature_model.change_rate_1h,  # Use change_rate_1h
             "latitude": self.latitude,  # NEW: For sun-based temperature model
             "longitude": getattr(self.hass.config, 'longitude', 21.25) if self.hass and self.hass.config else 21.25,  # NEW
@@ -1163,8 +1158,20 @@ class HourlyForecastGenerator:
         # Convert to Home Assistant Forecast format
         forecasts = []
         rain_calc = RainProbabilityCalculator()
+        observed_offset = 0
+        observed_prob = OBSERVED_RAIN_PROBABILITY.get(self.current_condition)
+        if observed_prob is not None:
+            from .persistence import get_current_condition_code
+            observed_code = get_current_condition_code(
+                temperature=weather_data["temperature"],
+                pressure=weather_data["pressure"],
+                humidity=weather_data["humidity"],
+                dewpoint=weather_data["dewpoint"],
+                weather_condition=self.current_condition,
+            )
+            observed_offset = observed_prob - RainProbabilityCalculator.CODE_RAIN_PROB[observed_code]
         
-        for forecast_data in hourly_forecasts:
+        for index, forecast_data in enumerate(hourly_forecasts):
             future_time = forecast_data["datetime"]
             condition_code = forecast_data["condition_code"]
             temperature = forecast_data["temperature"]
@@ -1179,15 +1186,7 @@ class HourlyForecastGenerator:
             # is_current_state=True is only for weather.entity current condition
             is_current_state = False
             
-            # Map condition code to HA condition
-            from .forecast_mapping import ZAMBRETTI_LETTER_TO_CODE
-            forecast_letter = None
-            for letter, code in ZAMBRETTI_LETTER_TO_CODE.items():
-                if code == condition_code:
-                    forecast_letter = letter
-                    break
-            if not forecast_letter:
-                forecast_letter = "A"
+            forecast_letter = forecast_code_to_letter(condition_code)
 
             # ═══════════════════════════════════════════════════════════════
             # HUMIDITY PREDICTION FOR DERIVED PARAMETERS
@@ -1234,6 +1233,14 @@ class HourlyForecastGenerator:
                 humidity=humidity,
             )
 
+            # Hour 0 is the current hour: show the observed condition itself.
+            # The persistence code maps it only roughly (pouring → rainy,
+            # lightning → pouring), so the round trip changed the icon.
+            if index == 0 and self.current_condition in OBSERVED_CONDITIONS:
+                condition = self.current_condition
+                if condition in ("sunny", "clear-night"):
+                    condition = "clear-night" if is_night else "sunny"
+
             # Calculate rain probability
             rain_prob = rain_calc.calculate(
                 current_pressure=self.pressure_model.current_pressure,
@@ -1242,6 +1249,12 @@ class HourlyForecastGenerator:
                 forecast_code=condition_code,
                 forecast_letter=forecast_letter
             )
+            # Nowcast hours start from the observed weather: the forecast code
+            # of an observed state only says which icon it is, so its chance
+            # of rain is replaced by the observed one, fading out by hour 6.
+            if observed_offset and index < 6:
+                fade = min(1.0, (6 - index) / 3.0)
+                rain_prob = int(round(max(0, min(95, rain_prob + observed_offset * fade))))
             
             # ═══════════════════════════════════════════════════════════════
             # ✅ v3.1.15: Rain probability COMPLEMENTS forecast, does not override
@@ -1302,7 +1315,7 @@ class HourlyForecastGenerator:
         
         _LOGGER.debug(
             f"🎯 Generated {len(forecasts)} forecasts via enhanced orchestration "
-            f"(Persistence → WMO Simple → TIME DECAY)"
+            f"(Persistence → WMO Simple → barometric)"
         )
         
         return forecasts
@@ -1324,11 +1337,15 @@ class DailyForecastGenerator:
     # Pressure-based forecasts lose skill quickly beyond ~24 h; regressing
     # towards the climatological mean keeps days 2-3 realistic.
     CLIMATE_WEIGHTS = {0: 0.0, 1: 0.15, 2: 0.3}
+    # Share of the forecast precipitation probability kept per day (the rest
+    # comes from climatology)
+    RAIN_SKILL = {0: 1.0, 1: 0.85, 2: 0.7}
 
     def __init__(
         self,
         hourly_generator: HourlyForecastGenerator,
         climatology: tuple[float, float] | None = None,
+        wet_day_frequency: float | None = None,
     ):
         """Initialize daily forecast generator.
 
@@ -1339,6 +1356,7 @@ class DailyForecastGenerator:
         """
         self.hourly_generator = hourly_generator
         self.climatology = climatology
+        self.wet_day_frequency = wet_day_frequency
 
     def _estimate_daily_extremes(
         self, current_temp: float, current_hour: float, longitude: float,
@@ -1532,8 +1550,19 @@ class DailyForecastGenerator:
                 ]
                 
                 if has_precipitation:
-                    # Use the most severe precipitation condition
-                    daily_condition = max(has_precipitation, key=lambda c: CONDITION_PRIORITY.get(c, 0))
+                    # Most severe precipitation that lasts at least 2 daytime
+                    # hours; a single hour of downpour makes a rainy day, not
+                    # a "pouring" day.
+                    from collections import Counter
+                    counts = Counter(has_precipitation)
+                    lasting = [c for c, n in counts.items() if n >= 2]
+                    if lasting:
+                        daily_condition = max(lasting, key=lambda c: CONDITION_PRIORITY.get(c, 0))
+                    elif "lightning-rainy" in counts:
+                        daily_condition = "lightning-rainy"
+                    else:
+                        worst = max(has_precipitation, key=lambda c: CONDITION_PRIORITY.get(c, 0))
+                        daily_condition = "rainy" if worst == "pouring" else worst
                     _LOGGER.debug(
                         f"Daily condition (precipitation priority): {daily_condition} "
                         f"(found {len(has_precipitation)} precip hours out of {len(daytime_hours)} daytime)"
@@ -1658,6 +1687,14 @@ class DailyForecastGenerator:
                 daily_rain_prob = max(all_rain_probs) if all_rain_probs else 0
 
             # Regress days 2-3 towards the station's recent climate
+            # Beyond ~24 h a barometric forecast has little skill: the
+            # probability is pulled towards the station's share of wet days
+            # (learned from the rain sensor), or towards 50 % ("unknown").
+            keep = self.RAIN_SKILL.get(day_offset, 0.6)
+            if keep < 1.0:
+                clim = 50.0 if self.wet_day_frequency is None else 100.0 * self.wet_day_frequency
+                daily_rain_prob = int(round(clim + (daily_rain_prob - clim) * keep))
+
             w_clim = self.CLIMATE_WEIGHTS.get(day_offset, 0.5)
             if self.climatology and w_clim > 0:
                 clim_max, clim_min = self.climatology

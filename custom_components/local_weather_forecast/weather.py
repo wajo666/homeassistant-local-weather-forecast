@@ -61,6 +61,8 @@ from .calculations import (
     calculate_dewpoint,
     calculate_sea_level_pressure,
     calculate_theoretical_max_solar_radiation,
+    cloud_cover_from_clear_sky_index,
+    cloud_cover_to_condition,
     calculate_uv_index_from_solar_radiation,
     calculate_visibility_from_humidity,
     apply_fog_visibility,
@@ -109,6 +111,7 @@ from .const import (
     FOG_LEVELS_FOG,
     FOG_RISK_HIGH,
     FOG_SUN_TRANSPARENCY_MAX,
+    CLEAR_SKY_INDEX_WINDOW_MIN,
     HAIL_GUST_MIN,
     CONVECTIVE_RISK_HIGH,
     HAIL_GUST_RATIO_MIN,
@@ -116,10 +119,10 @@ from .const import (
     HAIL_PRESSURE_MAX,
     HAIL_TEMP_MAX,
     HAIL_TEMP_MIN,
-    LIGHTNING_PRESSURE_MAX,
     PRECIP_POURING_THRESHOLD,
     PRESSURE_BOMB_CYCLONE_CHANGE,
-    PRESSURE_EXTREME_HIGH_THRESHOLD,
+    WINDY_GUST_SPEED_MIN,
+    WINDY_MEAN_SPEED_MIN,
     PRESSURE_HURRICANE_THRESHOLD,
 )
 from .forecast_calculator import (
@@ -165,11 +168,10 @@ async def async_setup_entry(
 def _sensor_cloud_coverage(state) -> float | None:
     """Cloud cover (0-100 %) published by the solar sensor itself, if any.
 
-    Radiation alone cannot tell a bright uniform overcast (no sun, but plenty
-    of diffuse light) from a partly cloudy sky. Solar sensors that measure
-    cloud cover directly - e.g. RB-SRAIN01 Converter 0.1.2+ with two tilted
-    sensors - expose it as the ``cloud_coverage`` attribute; it then takes
-    precedence over the radiation/theoretical-maximum ratio.
+    A solar sensor (or a template/helper wrapping it) that measures cloud
+    cover itself can expose it as the ``cloud_coverage`` attribute; it then
+    takes precedence. Otherwise LWF estimates the cloud cover from the
+    clear-sky index (cloud_cover_from_clear_sky_index).
     """
     try:
         value = float(state.attributes.get("cloud_coverage"))
@@ -204,10 +206,14 @@ class LocalWeatherForecastWeather(WeatherEntity):
         )
         self._forecast_push_unsub = None  # Pending debounced forecast push
         self._verifier: ForecastVerifier | None = None  # Learns own forecast error
+        # Hours (UTC ISO, hour start) in which the rain sensor measured precipitation
+        self._wet_hours: set[str] = set()
         self._station_climate: tuple[float, float] | None = None  # (mean max, mean min)
         self._station_climate_updated = None
         self._hail_conditions_present = False  # Track if atmospheric conditions favor hail (v3.1.10)
         self._theoretical_max_solar = None  # Cache calculated theoretical max (for solar_radiation_enhanced.yaml)
+        # (last_updated, clear-sky index) samples for the time-averaged sky cover
+        self._clear_sky_index_history: list[tuple] = []
 
         # Log rain sensor configuration at startup
         rain_sensor_id = self._get_config(CONF_RAIN_RATE_SENSOR)
@@ -276,6 +282,8 @@ class LocalWeatherForecastWeather(WeatherEntity):
                 entity_id = event.data.get("entity_id")
                 old_state = event.data.get("old_state")
                 new_state = event.data.get("new_state")
+
+                self._note_rain()
 
                 # Only update if state actually changed (not just attributes)
                 if old_state and new_state and old_state.state != new_state.state:
@@ -594,56 +602,54 @@ class LocalWeatherForecastWeather(WeatherEntity):
 
     @property
     def cloud_coverage(self) -> int | None:
-        """Return cloud coverage percentage (0-100) based on solar radiation.
-        
-        Only available when solar sensor configured and sun is above horizon.
-        Returns transparency-based cloud coverage (100% - transparency%).
+        """Cloud coverage (0-100 %) from the solar sensor, daytime only.
+
+        The sensor's own ``cloud_coverage`` attribute if it has one, else
+        estimated from the 20-minute mean clear-sky index (Kasten & Czeplak).
         """
         if not self.hass:
             return None
-
         solar_sensor_id = self._get_config(CONF_SOLAR_RADIATION_SENSOR)
         if not solar_sensor_id or not self.hass.states.is_state('sun.sun', 'above_horizon'):
             return None
+        cover = self._solar_cloud_cover(
+            self.hass.states.get(solar_sensor_id), self.hass.states.get("sun.sun")
+        )
+        return None if cover is None else int(round(cover))
 
-        solar_state = self.hass.states.get(solar_sensor_id)
-        sun_state = self.hass.states.get("sun.sun")
-        
-        if not solar_state or not sun_state or solar_state.state in ("unknown", "unavailable"):
-            return None
+    def _solar_cloud_cover(self, solar_state, sun_state) -> float | None:
+        """Cloud cover in % from the solar sensor (None at night / no data).
 
-        try:
-            # Get measured solar radiation
-            raw_value = float(solar_state.state)
-            unit = solar_state.attributes.get("unit_of_measurement", "W/m²")
-            converted = UnitConverter.convert_solar_radiation(raw_value, unit)
-            solar_radiation = self._validate_sensor_value(converted, "solar_radiation", solar_sensor_id)
-            if solar_radiation is None:
-                return None
-            
-            # Calculate theoretical maximum
-            solar_elevation_deg = sun_state.attributes.get("elevation", 0)
-            elevation = self.hass.config.elevation or 0
-            theoretical_max = calculate_theoretical_max_solar_radiation(
-                solar_elevation_deg=solar_elevation_deg,
-                elevation_m=elevation,
-                linke_turbidity=3.0
-            )
-            
-            # Cache for attributes
+        Measured value from the sensor's ``cloud_coverage`` attribute, else
+        Kasten & Czeplak from the clear-sky index averaged over the last
+        CLEAR_SKY_INDEX_WINDOW_MIN minutes. One instantaneous reading only
+        tells whether the sun disc is covered right now (sun between cumulus
+        reads clear, a passing cloud reads overcast); the mean over ~20 min
+        reflects the fraction of the sky (Duchon & O'Malley 1999).
+        """
+        transparency, theoretical_max = self._solar_transparency(solar_state, sun_state)
+        if theoretical_max is not None:
             self._theoretical_max_solar = theoretical_max
-            
-            if theoretical_max >= 10 and solar_radiation >= 0:
-                measured = _sensor_cloud_coverage(solar_state)
-                if measured is not None:
-                    return int(round(measured))
-                transparency = solar_radiation / theoretical_max
-                return int(max(0, min(100, (1 - transparency) * 100)))
+        if transparency is None:
+            return None
+        measured = _sensor_cloud_coverage(solar_state)
+        if measured is not None:
+            return measured
 
-        except (ValueError, TypeError, ZeroDivisionError):
-            pass
-
-        return None
+        now = dt_util.utcnow()
+        stamp = getattr(solar_state, "last_updated", None) or now
+        history = getattr(self, "_clear_sky_index_history", [])
+        if not history or history[-1][0] != stamp:
+            history.append((stamp, transparency))
+        cutoff = now - timedelta(minutes=CLEAR_SKY_INDEX_WINDOW_MIN)
+        recent = [k for ts, k in history if not isinstance(ts, datetime) or ts >= cutoff]
+        self._clear_sky_index_history = [
+            (ts, k) for ts, k in history if not isinstance(ts, datetime) or ts >= cutoff
+        ][-200:]
+        if not recent:
+            recent = [transparency]
+        mean_index = sum(min(k, 1.2) for k in recent) / len(recent)
+        return cloud_cover_from_clear_sky_index(mean_index)
 
     @property
     def native_visibility(self) -> float | None:
@@ -694,7 +700,7 @@ class LocalWeatherForecastWeather(WeatherEntity):
     def uv_index(self) -> float | None:
         """Return the UV index.
 
-        Calculated from solar radiation if available.
+        Estimated from the sun height and the solar sensor (clouds).
         Scale: 0-15+ (0-2 low, 3-5 moderate, 6-7 high, 8-10 very high, 11+ extreme)
         """
         if not self.hass:
@@ -716,8 +722,21 @@ class LocalWeatherForecastWeather(WeatherEntity):
             if solar_radiation is None:
                 return None
 
-            # Calculate UV index from solar radiation
-            uv = calculate_uv_index_from_solar_radiation(solar_radiation)
+            sun_state = self.hass.states.get("sun.sun")
+            elevation_deg = sun_state.attributes.get("elevation") if sun_state else None
+            if elevation_deg is None:
+                return None
+            elevation_m = self.hass.config.elevation or 0
+            uv = calculate_uv_index_from_solar_radiation(
+                solar_radiation,
+                float(elevation_deg),
+                calculate_theoretical_max_solar_radiation(
+                    solar_elevation_deg=float(elevation_deg),
+                    elevation_m=elevation_m,
+                    linke_turbidity=3.0,
+                ),
+                elevation_m,
+            )
 
             return round(uv, 1) if uv is not None else None
 
@@ -774,7 +793,7 @@ class LocalWeatherForecastWeather(WeatherEntity):
         if pressure is None:
             return None
             
-        # Get pressure change for bomb cyclone detection
+        # 3-hour pressure change for the storm-rate check
         pressure_change_sensor = cache['pressure_change']
         pressure_change = 0.0
         if pressure_change_sensor and pressure_change_sensor.state not in ("unknown", "unavailable", None):
@@ -783,7 +802,8 @@ class LocalWeatherForecastWeather(WeatherEntity):
             except (ValueError, TypeError):
                 pass
 
-        # EXCEPTIONAL: Extreme pressure (hurricane, bomb cyclone, extreme anticyclone)
+        # EXCEPTIONAL: hurricane-force low, or storm-rate pressure change.
+        # (A strong anticyclone is calm, settled weather - not exceptional.)
         if pressure < PRESSURE_HURRICANE_THRESHOLD:
             _LOGGER.debug(
                 f"⚠️ EXCEPTIONAL WEATHER: Hurricane-force low pressure detected! "
@@ -791,16 +811,9 @@ class LocalWeatherForecastWeather(WeatherEntity):
             )
             return "exceptional"
 
-        if pressure > PRESSURE_EXTREME_HIGH_THRESHOLD:
-            _LOGGER.debug(
-                f"⚠️ EXCEPTIONAL WEATHER: Extreme high pressure detected! "
-                f"Pressure={pressure:.1f} hPa > {PRESSURE_EXTREME_HIGH_THRESHOLD} hPa"
-            )
-            return "exceptional"
-
         if abs(pressure_change) > PRESSURE_BOMB_CYCLONE_CHANGE:
             _LOGGER.debug(
-                f"⚠️ EXCEPTIONAL WEATHER: Bomb cyclone detected! "
+                f"⚠️ EXCEPTIONAL WEATHER: Storm-rate pressure change! "
                 f"Rapid pressure change: {pressure_change:+.1f} hPa/3h"
             )
             return "exceptional"
@@ -974,28 +987,11 @@ class LocalWeatherForecastWeather(WeatherEntity):
                             # If we reach here, precipitation is liquid (RAIN or POURING):
                             # wet-bulb >= 1.5 °C
 
-                            # ✅ NEW v3.1.10: Check for LIGHTNING-RAINY and HAIL before returning rain/pouring
-                            # Uses pressure-gated logic (Groenemeijer & van Delden 2007, ESSL ESWD):
-                            # 1. P < 980 hPa (deep cyclone) + rain → lightning-rainy (or hail if conditions met)
-                            # 2. P 980-1000 hPa + hail conditions → hail
-                            # 3. P >= 1000 hPa → normal rain/pouring (no hail/lightning possible)
+                            # Thunderstorms need convection: lightning-rainy only from the
+                            # convective risk check below. Up to 3.1.30 any rain below
+                            # 980 hPa was lightning-rainy, but a deep low brings frontal
+                            # rain and wind, not necessarily thunder.
                             pressure = _cache['pressure']
-
-                            # SEVERE STORM: Deep cyclone + active rain
-                            if pressure is not None and pressure < LIGHTNING_PRESSURE_MAX:
-                                if hasattr(self, '_hail_conditions_present') and self._hail_conditions_present:
-                                    _LOGGER.debug(
-                                        f"🧊 HAIL DETECTED! Deep cyclone P={pressure:.1f} hPa + "
-                                        f"hail-favorable conditions. Returning HAIL."
-                                    )
-                                    return ATTR_CONDITION_HAIL
-                                else:
-                                    _LOGGER.debug(
-                                        f"⛈️ LIGHTNING-RAINY DETECTED! Deep cyclone P={pressure:.1f} hPa "
-                                        f"(<{LIGHTNING_PRESSURE_MAX}) + active rain. "
-                                        f"Returning LIGHTNING-RAINY."
-                                    )
-                                    return ATTR_CONDITION_LIGHTNING_RAINY
 
                             # HAIL: Moderate low pressure + all hail conditions
                             if hasattr(self, '_hail_conditions_present') and self._hail_conditions_present:
@@ -1213,21 +1209,13 @@ class LocalWeatherForecastWeather(WeatherEntity):
         solar_sensor_id = self._get_config(CONF_SOLAR_RADIATION_SENSOR)
         
         if solar_sensor_id and self.hass.states.is_state('sun.sun', 'above_horizon'):
-            transparency, theoretical_max = self._solar_transparency(_cache['solar'], _cache['sun'])
-            if theoretical_max is not None:
-                # Cache for attributes
-                self._theoretical_max_solar = theoretical_max
-            if transparency is not None:
-                # WMO oktas mapping: 0-2=sunny, 3-4=partly_cloudy, 5-8=cloudy
-                if transparency >= 0.75:  # >75% = 0-2 oktas (clear)
-                    solar_cloudiness = ATTR_CONDITION_SUNNY
-                elif transparency >= 0.50:  # 50-75% = 3-4 oktas (scattered)
-                    solar_cloudiness = ATTR_CONDITION_PARTLYCLOUDY
-                else:  # <50% = 5-8 oktas (broken to overcast)
-                    solar_cloudiness = ATTR_CONDITION_CLOUDY
+            cloud_cover = self._solar_cloud_cover(_cache['solar'], _cache['sun'])
+            if cloud_cover is not None:
+                # Oktas (NWS sky cover): 0-2 sunny, 3-5 partly cloudy, 6-8 cloudy
+                solar_cloudiness = cloud_cover_to_condition(cloud_cover)
                 _LOGGER.debug(
                     f"Weather: SOLAR → {solar_cloudiness} "
-                    f"(max={theoretical_max:.0f} W/m², transparency={transparency:.1%})"
+                    f"(cloud cover {cloud_cover:.0f} % = {cloud_cover / 12.5:.1f} oktas)"
                 )
 
         # ========================================================================
@@ -1299,21 +1287,21 @@ class LocalWeatherForecastWeather(WeatherEntity):
                                 f"(pressure={pressure:.1f} hPa < 970, temp={temperature:.1f}°C, wet-bulb mixed, WMO: Intense Low → mixed, no rain sensor)"
                             )
                         else:
-                            # Warm → LIGHTNING-RAINY
-                            current_condition_from_pressure = ATTR_CONDITION_LIGHTNING_RAINY
+                            # Warm → heavy rain (a barometer cannot tell thunder)
+                            current_condition_from_pressure = ATTR_CONDITION_POURING
                             _LOGGER.debug(
-                                f"Weather: PRESSURE → lightning-rainy "
-                                f"(pressure={pressure:.1f} hPa < 970, temp={temperature:.1f}°C, wet-bulb rain, WMO: Intense Low → severe storms, no rain sensor)"
+                                f"Weather: PRESSURE → pouring "
+                                f"(pressure={pressure:.1f} hPa < 970, temp={temperature:.1f}°C, wet-bulb rain, intense low, no rain sensor)"
                             )
                     else:
-                        # Temperature unknown → default to rain
-                        current_condition_from_pressure = ATTR_CONDITION_LIGHTNING_RAINY
+                        # Temperature unknown → heavy rain
+                        current_condition_from_pressure = ATTR_CONDITION_POURING
                         _LOGGER.debug(
-                            f"Weather: PRESSURE → lightning-rainy "
-                            f"(pressure={pressure:.1f} hPa < 970, temp unknown, WMO: Intense Low → severe storms, no rain sensor)"
+                            f"Weather: PRESSURE → pouring "
+                            f"(pressure={pressure:.1f} hPa < 970, temp unknown, intense low, no rain sensor)"
                         )
 
-            elif pressure < 990:  # ✅ WMO STANDARD: Deep Low (970-990 hPa)
+            elif pressure < 990:  # Deep low (970-990 hPa)
                 # WMO: DEEP LOW (970-990 hPa)
                 # Strong cyclone, heavy precipitation likely
                 # Cloudiness: 80-100% (overcast)
@@ -1357,7 +1345,7 @@ class LocalWeatherForecastWeather(WeatherEntity):
                             f"(pressure={pressure:.1f} hPa 970-990, temp unknown, WMO: Deep Low → heavy precipitation, no rain sensor)"
                         )
 
-            elif pressure < 1010:  # ✅ WMO STANDARD: Low (990-1010 hPa)
+            elif pressure < 1010:  # Low (990-1010 hPa)
                 # WMO: LOW (990-1010 hPa)
                 # Cyclonic activity, unsettled weather
                 # Split at 1000 hPa: below = rain likely, above = unsettled/cloudy
@@ -1432,7 +1420,7 @@ class LocalWeatherForecastWeather(WeatherEntity):
                         f"(pressure={pressure:.1f} hPa 1013-1020, near standard pressure)"
                     )
 
-            elif pressure < 1030:  # ✅ NEW WMO BOUNDARY: High (1020-1030 hPa)
+            elif pressure < 1030:  # High (1020-1030 hPa)
                 # WMO: HIGH (1020-1030 hPa)
                 # Anticyclonic, fair weather
                 # Cloudiness: 0-20%
@@ -1480,7 +1468,7 @@ class LocalWeatherForecastWeather(WeatherEntity):
             condition = solar_cloudiness
             _LOGGER.debug(
                 f"Weather: Using SOLAR cloudiness directly: {condition} "
-                f"(real measurement, 85% accuracy, skipping pressure/humidity)"
+                f"(real measurement, skipping pressure/humidity)"
             )
 
         # PATH 2: DIRECT PRESSURE + HUMIDITY (fallback if no solar)
@@ -1520,135 +1508,30 @@ class LocalWeatherForecastWeather(WeatherEntity):
                         humidity_is_valid = False
 
                     if humidity_is_valid:
-                        _LOGGER.debug(
-                            f"Weather: PHASE 3 - Humidity fine-tuning - "
-                            f"humidity={humidity:.1f}%, condition={condition}"
-                        )
-
-                        # HUMIDITY REFINEMENT: improve (dry) or worsen (wet) conditions
-
-
+                        # Humidity refines only the pressure guess. It never
+                        # creates or intensifies precipitation (RH is often
+                        # > 90 % on dry nights), and at night high RH is the
+                        # normal result of cooling, not a sign of cloud.
                         original_condition = condition
-
-                        # ----------------------------------------------------------------
-                        # SCENARIO 1: IMPROVE conditions (low humidity = drier = better)
-                        # ----------------------------------------------------------------
-
-                        if humidity < 50:
-                            # Very low humidity → significantly improve conditions
-                            if condition == ATTR_CONDITION_RAINY:
-                                if has_rain_sensor:
-                                    # Rain sensor active → don't override precipitation, only cloudiness
-                                    _LOGGER.debug(
-                                        f"Weather: PHASE 3 - SKIPPED rainy→cloudy improvement "
-                                        f"(RH={humidity:.1f}% < 50%, but rain sensor has authority)"
-                                    )
-                                else:
-                                    # No rain sensor → humidity can improve
-                                    condition = ATTR_CONDITION_CLOUDY
-                                    _LOGGER.debug(
-                                        f"Weather: PHASE 3 - IMPROVED: {original_condition} → {condition} "
-                                        f"(RH={humidity:.1f}% < 50%, too dry for sustained rain, no rain sensor)"
-                                    )
-                            elif condition == ATTR_CONDITION_POURING:
-                                if has_rain_sensor:
-                                    _LOGGER.debug(
-                                        f"Weather: PHASE 3 - SKIPPED pouring→rainy improvement "
-                                        f"(RH={humidity:.1f}% < 50%, but rain sensor has authority)"
-                                    )
-                                else:
-                                    condition = ATTR_CONDITION_RAINY
-                                    _LOGGER.debug(
-                                        f"Weather: PHASE 3 - IMPROVED: {original_condition} → {condition} "
-                                        f"(RH={humidity:.1f}% < 50%, too dry for heavy rain, no rain sensor)"
-                                    )
-                            elif condition == ATTR_CONDITION_CLOUDY:
-                                condition = ATTR_CONDITION_PARTLYCLOUDY
-                                _LOGGER.debug(
-                                    f"Weather: PHASE 3 - IMPROVED: {original_condition} → {condition} "
-                                    f"(RH={humidity:.1f}% < 50%, dry air)"
-                                )
-
-                        elif humidity < 65:
-                            # Low-moderate humidity → moderately improve
-                            if condition == ATTR_CONDITION_POURING:
-                                if has_rain_sensor:
-                                    _LOGGER.debug(
-                                        f"Weather: PHASE 3 - SKIPPED pouring→rainy improvement "
-                                        f"(RH={humidity:.1f}% < 65%, but rain sensor has authority)"
-                                    )
-                                else:
-                                    condition = ATTR_CONDITION_RAINY
-                                    _LOGGER.debug(
-                                        f"Weather: PHASE 3 - IMPROVED: {original_condition} → {condition} "
-                                        f"(RH={humidity:.1f}% < 65%, not enough moisture for heavy rain, no rain sensor)"
-                                    )
-
-                        # ----------------------------------------------------------------
-                        # SCENARIO 2: WORSEN conditions (high humidity = wetter = worse)
-                        # ----------------------------------------------------------------
-
-                        elif humidity > 90:
-                            # Very high humidity → significantly worsen conditions
-                            if condition == ATTR_CONDITION_CLOUDY:
-                                if has_rain_sensor:
-                                    # Rain sensor active → don't add precipitation, only cloudiness
-                                    _LOGGER.debug(
-                                        f"Weather: PHASE 3 - SKIPPED cloudy→rainy worsening "
-                                        f"(RH={humidity:.1f}% > 90%, but rain sensor has authority)"
-                                    )
-                                else:
-                                    condition = ATTR_CONDITION_RAINY
-                                    _LOGGER.debug(
-                                        f"Weather: PHASE 3 - WORSENED: {original_condition} → {condition} "
-                                        f"(RH={humidity:.1f}% > 90%, very wet → rain likely, no rain sensor)"
-                                    )
-                            elif condition == ATTR_CONDITION_PARTLYCLOUDY:
-                                condition = ATTR_CONDITION_CLOUDY
-                                _LOGGER.debug(
-                                    f"Weather: PHASE 3 - WORSENED: {original_condition} → {condition} "
-                                    f"(RH={humidity:.1f}% > 90%, very wet)"
-                                )
-                            elif condition in (ATTR_CONDITION_SUNNY, ATTR_CONDITION_CLEAR_NIGHT):
-                                condition = ATTR_CONDITION_PARTLYCLOUDY
-                                _LOGGER.debug(
-                                    f"Weather: PHASE 3 - WORSENED: {original_condition} → {condition} "
-                                    f"(RH={humidity:.1f}% > 90%, moisture present)"
-                                )
-                            elif condition == ATTR_CONDITION_RAINY:
-                                if has_rain_sensor:
-                                    _LOGGER.debug(
-                                        f"Weather: PHASE 3 - SKIPPED rainy→pouring worsening "
-                                        f"(RH={humidity:.1f}% > 90%, but rain sensor has authority)"
-                                    )
-                                else:
-                                    condition = ATTR_CONDITION_POURING
-                                    _LOGGER.debug(
-                                        f"Weather: PHASE 3 - WORSENED: {original_condition} → {condition} "
-                                        f"(RH={humidity:.1f}% > 90%, saturated → heavy rain, no rain sensor)"
-                                    )
-
-                        elif humidity > 80:
-                            # High humidity → moderately worsen
+                        precipitation = (
+                            ATTR_CONDITION_RAINY, ATTR_CONDITION_POURING,
+                            ATTR_CONDITION_SNOWY, ATTR_CONDITION_SNOWY_RAINY,
+                        )
+                        if condition in precipitation and not has_rain_sensor and humidity < 80:
+                            # Precipitation reaching the ground keeps the
+                            # surface air near saturation; dry air means none.
+                            condition = ATTR_CONDITION_CLOUDY
+                        elif humidity < 50 and condition == ATTR_CONDITION_CLOUDY:
+                            condition = ATTR_CONDITION_PARTLYCLOUDY
+                        elif humidity > 80 and not self._is_night():
                             if condition == ATTR_CONDITION_PARTLYCLOUDY:
                                 condition = ATTR_CONDITION_CLOUDY
-                                _LOGGER.debug(
-                                    f"Weather: PHASE 3 - WORSENED: {original_condition} → {condition} "
-                                    f"(RH={humidity:.1f}% > 80%, high moisture)"
-                                )
-                            elif condition in (ATTR_CONDITION_SUNNY, ATTR_CONDITION_CLEAR_NIGHT):
+                            elif condition == ATTR_CONDITION_SUNNY:
                                 condition = ATTR_CONDITION_PARTLYCLOUDY
-                                _LOGGER.debug(
-                                    f"Weather: PHASE 3 - WORSENED: {original_condition} → {condition} "
-                                    f"(RH={humidity:.1f}% > 80%, moisture present)"
-                                )
-
-                        else:
-                            # Normal humidity (65-80%) → no significant change
-                            _LOGGER.debug(
-                                f"Weather: PHASE 3 - No significant humidity adjustment "
-                                f"(RH={humidity:.1f}%, normal range 65-80%)"
-                            )
+                        _LOGGER.debug(
+                            f"Weather: PHASE 3 - Humidity fine-tuning: {original_condition} → "
+                            f"{condition} (RH={humidity:.1f}%)"
+                        )
 
                     # After humidity fine-tuning, we have: condition with humidity adjustments
                     _LOGGER.debug(
@@ -1666,12 +1549,12 @@ class LocalWeatherForecastWeather(WeatherEntity):
         wind_gust = self.native_wind_gust_speed
 
         if (wind_speed is not None or wind_gust is not None) and condition is not None:
-            # Determine effective wind speed (max of wind or gust)
-            effective_wind = wind_speed if wind_speed is not None else 0.0
-            if wind_gust is not None and wind_gust > effective_wind:
-                effective_wind = wind_gust
-
-            if effective_wind >= 10.8:  # Force 6+ (Strong breeze or higher)
+            # Mean wind Beaufort 6+, or gusts Beaufort 8+ (wind warning level)
+            is_windy = (
+                (wind_speed is not None and wind_speed >= WINDY_MEAN_SPEED_MIN)
+                or (wind_gust is not None and wind_gust >= WINDY_GUST_SPEED_MIN)
+            )
+            if is_windy:
                 # Wind can ONLY override basic cloudiness conditions
                 # Check if current condition is basic cloudiness (not precipitation/fog)
                 basic_cloudiness_conditions = (
@@ -1689,7 +1572,7 @@ class LocalWeatherForecastWeather(WeatherEntity):
                             f"Weather: PHASE 4 - Wind override → windy "
                             f"(wind={wind_speed:.1f if wind_speed else 0.0} m/s, "
                             f"gust={wind_gust:.1f if wind_gust else 0.0} m/s, "
-                            f"effective={effective_wind:.1f} m/s ≥ 10.8 m/s, "
+                            f"wind={wind_speed} m/s, gust={wind_gust} m/s, "
                             f"condition={condition} → clear/partly cloudy)"
                         )
                         condition = "windy"
@@ -1699,7 +1582,7 @@ class LocalWeatherForecastWeather(WeatherEntity):
                             f"Weather: PHASE 4 - Wind override → windy-variant "
                             f"(wind={wind_speed:.1f if wind_speed else 0.0} m/s, "
                             f"gust={wind_gust:.1f if wind_gust else 0.0} m/s, "
-                            f"effective={effective_wind:.1f} m/s ≥ 10.8 m/s, "
+                            f"wind={wind_speed} m/s, gust={wind_gust} m/s, "
                             f"condition={condition} → cloudy)"
                         )
                         condition = "windy-variant"
@@ -1710,7 +1593,7 @@ class LocalWeatherForecastWeather(WeatherEntity):
                         f"Weather: PHASE 4 - Strong wind detected "
                         f"(wind={wind_speed:.1f if wind_speed else 0.0} m/s, "
                         f"gust={wind_gust:.1f if wind_gust else 0.0} m/s, "
-                        f"effective={effective_wind:.1f} m/s ≥ 10.8 m/s) "
+                        f"wind={wind_speed} m/s, gust={wind_gust} m/s) "
                         f"but condition={condition} (precipitation/fog) - NOT overriding. "
                         f"Precipitation/fog has priority over wind."
                     )
@@ -2006,6 +1889,19 @@ class LocalWeatherForecastWeather(WeatherEntity):
             attrs["forecast_mae"] = summary["mae"]  # °C, forecast as shown
             attrs["forecast_mae_uncorrected"] = summary["mae_raw"]
             attrs["forecast_mean_error"] = summary["mean_error"]  # + = formulas too cold
+            rain = self._verifier.rain_summary(self._forecast_model())
+            if rain["samples"]:
+                attrs["rain_verification_samples"] = rain["samples"]
+                attrs["rain_brier_score"] = rain["brier"]  # 0 = perfect, lower is better
+                attrs["rain_brier_score_uncorrected"] = rain["brier_raw"]
+            wet = self._verifier.wet_day_frequency()
+            if wet is not None:
+                attrs["station_wet_day_share"] = round(wet, 2)
+            persistence = self._verifier.pressure_persistence()
+            if persistence:
+                attrs["pressure_trend_persistence"] = {
+                    f"{lead}h": round(factor, 2) for lead, (factor, _w) in persistence.items()
+                }
         if self._station_climate is not None:
             attrs["station_mean_max_14d"], attrs["station_mean_min_14d"] = self._station_climate
 
@@ -2124,6 +2020,9 @@ class LocalWeatherForecastWeather(WeatherEntity):
         forecast_model = self._forecast_model()
 
         pressure_model = PressureModel(pressure, pressure_change_3h)
+        if self._verifier is not None:
+            # How a 3-hour tendency really continued at this station
+            pressure_model.persistence = self._verifier.pressure_persistence() or None
         temp_model = TemperatureModel(
             temperature,
             temp_change_1h,
@@ -2163,6 +2062,10 @@ class LocalWeatherForecastWeather(WeatherEntity):
             hourly_gen.temperature_correction = (
                 lambda lead, target: verifier.correction(forecast_model, lead, target)
             )
+            if self._get_config(CONF_RAIN_RATE_SENSOR):
+                hourly_gen.rain_probability_correction = (
+                    lambda lead, prob: verifier.rain_probability(forecast_model, lead, prob)
+                )
 
         _LOGGER.debug(
             "Forecast inputs: model=%s P=%s hPa ΔP=%s hPa/3h T=%s °C ΔT=%s °C/h RH=%s cloud=%s",
@@ -2177,7 +2080,13 @@ class LocalWeatherForecastWeather(WeatherEntity):
             hourly_gen = self._create_hourly_generator()
             if hourly_gen is None:
                 return None
-            daily_gen = DailyForecastGenerator(hourly_gen, climatology=self._station_climate)
+            daily_gen = DailyForecastGenerator(
+                hourly_gen,
+                climatology=self._station_climate,
+                wet_day_frequency=(
+                    self._verifier.wet_day_frequency() if self._verifier is not None else None
+                ),
+            )
             return daily_gen.generate(days)  # type: ignore[return-value]
         except Exception as e:  # noqa: BLE001
             _LOGGER.error("Error generating advanced daily forecast: %s", e, exc_info=True)
@@ -2197,11 +2106,71 @@ class LocalWeatherForecastWeather(WeatherEntity):
     # ------------------------------------------------------------------
     # Forecast verification (learning) and station climatology
     # ------------------------------------------------------------------
+    def _rain_sensor_ok(self) -> bool:
+        """Rain sensor configured and reporting a value."""
+        sensor_id = self._get_config(CONF_RAIN_RATE_SENSOR)
+        return bool(sensor_id) and self._read_float_state(sensor_id) is not None
+
+    def _note_rain(self, now: datetime | None = None) -> None:
+        """Remember the hour if the rain sensor measures precipitation now."""
+        if not self._rain_sensor_ok() or self._current_rain_rate() <= 0:
+            return
+        hour = (now or dt_util.utcnow()).replace(minute=0, second=0, microsecond=0)
+        self._wet_hours.add(hour.isoformat())
+
+    def _hour_wet(self, hour_start: datetime) -> bool | None:
+        """Was precipitation measured in this hour? None if it cannot be judged.
+
+        Unheated rain gauges miss snow, so cold hours (≤ 2 °C) are not judged.
+        """
+        if not self._rain_sensor_ok():
+            return None
+        temperature = self.native_temperature
+        if temperature is not None and temperature <= 2.0:
+            return None
+        return hour_start.isoformat() in self._wet_hours
+
+    def _learn_from_station(self, now: datetime) -> None:
+        """Hourly learning from the station's own sensors (rain, pressure)."""
+        verifier = self._verifier
+        if verifier is None:
+            return
+        hour0 = now.replace(minute=0, second=0, microsecond=0)
+        self._note_rain(now)
+        # it was still raining at the end of the previous hour
+        if self._rain_sensor_ok() and self._current_rain_rate() > 0:
+            self._wet_hours.add((hour0 - timedelta(hours=1)).isoformat())
+
+        previous = hour0 - timedelta(hours=1)
+        verifier.learn_rain(self._forecast_model(), previous, self._hour_wet(previous))
+
+        local_now = dt_util.as_local(now)
+        if local_now.hour == 0 and self._get_config(CONF_RAIN_RATE_SENSOR):
+            day_start = dt_util.as_utc(
+                local_now.replace(minute=0, second=0, microsecond=0) - timedelta(days=1)
+            )
+            day_hours = [(day_start + timedelta(hours=h)).isoformat() for h in range(24)]
+            verifier.learn_wet_day(
+                (local_now - timedelta(days=1)).date().isoformat(),
+                any(h in self._wet_hours for h in day_hours) if self._rain_sensor_ok() else None,
+            )
+
+        cutoff = (hour0 - timedelta(hours=48)).isoformat()
+        self._wet_hours = {h for h in self._wet_hours if h >= cutoff}
+
+        pressure = self.native_pressure
+        tendency = self._read_float_state(
+            resolve_entity_id(self.hass, "sensor.local_forecast_pressurechange")
+        )
+        if pressure is not None and tendency is not None:
+            verifier.learn_pressure(pressure, tendency, now)
+
     async def _async_hourly_verification(self, _now=None) -> None:
         """Verify the forecasts for this hour, then record the new forecast."""
         await self._async_refresh_station_climate()
         if self._verifier is None:
             return
+        self._learn_from_station(dt_util.utcnow())
         model = self._forecast_model()
         measured = self.native_temperature
         if measured is not None:

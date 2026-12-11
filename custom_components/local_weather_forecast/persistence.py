@@ -2,7 +2,7 @@
 
 Assumes current conditions will persist unchanged.
 Best for: Hour 0 (current state stabilization)
-Accuracy: 98-100% for current state, 95% for +1h, declines rapidly after
+Skill: only for the current state; persistence loses skill within hours
 
 Theory:
 - "Počasie bude rovnaké ako teraz"
@@ -56,12 +56,8 @@ def calculate_persistence_forecast(
 def get_persistence_confidence(hours_ahead: int) -> float:
     """Calculate confidence for Persistence model based on forecast horizon.
     
-    Persistence accuracy declines rapidly with time:
-    - Hour 0: 98% (excellent - stabilized current state)
-    - Hour 1: 95% (very good)
-    - Hour 2: 90% (good)
-    - Hour 3: 85% (acceptable)
-    - Hour 4+: <80% (poor - use other models)
+    Relative confidence weight (not a measured accuracy): highest for the
+    current state, decreasing with the horizon.
     
     Args:
         hours_ahead: Hours into future (0-24)
@@ -103,11 +99,13 @@ def get_current_condition_code(
     - snowy-rainy: 20 (mixed precipitation)
     - snowy: 19 (snow)
     - rainy: 18 (rain)
-    - fog: 13 (foggy/low visibility)
-    - cloudy: 13 (overcast)
-    - partlycloudy: 10 (partly cloudy)
-    - windy/windy-variant: 10 (windy conditions)
-    - sunny/clear/clear-night: 2 (fine weather)
+    - fog / cloudy / windy-variant: 11 (lowest code shown as cloudy)
+    - partlycloudy / windy: 4 (shown as partly cloudy)
+    - sunny/clear/clear-night: 1 (fine weather)
+
+    Each observed state maps to the mildest code that shows the same
+    condition. Up to 3.1.30 partly cloudy was 10 and cloudy 13, codes whose
+    text means "showers likely" / "showery" (50-60 % rain).
     
     Pressure-based fallback:
     - P > 1030: Settled fine (0-2)
@@ -187,22 +185,22 @@ def get_current_condition_code(
         
         # Fog
         elif "fog" in condition_lower:
-            unified_code = 13  # Cloudy/Foggy
+            unified_code = 11  # Overcast (fog)
             _LOGGER.debug(
                 f"🎯 Current state: weather={weather_condition} → code={unified_code} (FOG from sensor)"
             )
             return unified_code
         
         # Cloudiness
-        elif "cloudy" in condition_lower and "partly" not in condition_lower:
-            unified_code = 13  # Cloudy
+        elif ("cloudy" in condition_lower and "partly" not in condition_lower) or "windy_variant" in condition_lower:
+            unified_code = 11  # Cloudy
             _LOGGER.debug(
                 f"🎯 Current state: weather={weather_condition} → code={unified_code} (CLOUDY from sensor)"
             )
             return unified_code
         
         elif "partlycloudy" in condition_lower or "partly_cloudy" in condition_lower:
-            unified_code = 10  # Partly cloudy
+            unified_code = 4  # Partly cloudy
             _LOGGER.debug(
                 f"🎯 Current state: weather={weather_condition} → code={unified_code} (PARTLY CLOUDY from sensor)"
             )
@@ -210,7 +208,7 @@ def get_current_condition_code(
         
         # Windy (no specific code, treat as partly cloudy)
         elif "windy" in condition_lower:
-            unified_code = 10  # Partly cloudy (windy)
+            unified_code = 4  # Partly cloudy (windy)
             _LOGGER.debug(
                 f"🎯 Current state: weather={weather_condition} → code={unified_code} (WINDY from sensor)"
             )
@@ -218,7 +216,7 @@ def get_current_condition_code(
         
         # Clear/Sunny
         elif "sunny" in condition_lower or "clear" in condition_lower:
-            unified_code = 2  # Fine
+            unified_code = 1  # Fine
             _LOGGER.debug(
                 f"🎯 Current state: weather={weather_condition} → code={unified_code} (SUNNY from sensor)"
             )

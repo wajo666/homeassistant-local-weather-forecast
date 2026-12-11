@@ -38,10 +38,10 @@ class TestPressureModel:
         model = PressureModel(current_pressure=1010.0, pressure_change_3h=3.0)
 
         # After 3 hours: slightly less than +3 hPa due to damping
-        assert model.predict(3) == pytest.approx(1012.5, abs=0.1)
+        assert model.predict(3) == pytest.approx(1012.85, abs=0.05)  # 1 + 0.95 + 0.9025
 
         # After 6 hours: ~+5 hPa with damping
-        assert model.predict(6) == pytest.approx(1015.0, abs=0.1)
+        assert model.predict(6) == pytest.approx(1015.3, abs=0.05)
 
     def test_predict_exponential_decay_long_term(self):
         """Test exponential decay for 6-24 hours."""
@@ -53,13 +53,12 @@ class TestPressureModel:
         assert result_12h < 1022.0  # Would be 1022 without decay
 
     def test_predict_max_change_limit(self):
-        """Test that change is limited to ±20 hPa."""
+        """Test that the total change is limited to 25 hPa."""
         # Extreme rising pressure
         model = PressureModel(current_pressure=1010.0, pressure_change_3h=30.0)
         result = model.predict(24)
 
-        # Should be clamped to +20 hPa
-        assert result <= 1030.0
+        assert result <= 1035.0
 
     def test_predict_absolute_limits(self):
         """Test absolute pressure limits (910-1085 hPa)."""
@@ -324,7 +323,8 @@ class TestUniversalConditionMapping:
             forecast_num=25,
             source="Zambretti"
         )
-        assert condition == "lightning-rainy"
+        # A barometer cannot forecast thunderstorms: stormy = heavy rain
+        assert condition == "pouring"
 
     def test_negretti_storm(self):
         """Test storm detection for Negretti."""
@@ -335,7 +335,7 @@ class TestUniversalConditionMapping:
             forecast_num=None,
             source="Negretti"
         )
-        assert condition == "lightning-rainy"
+        assert condition == "pouring"
 
     def test_zambretti_heavy_rain(self):
         """Test heavy rain (rainy) for Zambretti."""

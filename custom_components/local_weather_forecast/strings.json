@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Local Weather Forecast Setup",
-        "description": "Configure your local weather forecast based on barometric pressure. This integration provides ~94% accurate weather predictions without external API dependencies.",
+        "description": "Configure your local weather forecast based on barometric pressure. It works offline from your own sensors, without external API dependencies.",
         "data": {
           "pressure_sensor": "Pressure Sensor (Required)",
           "temperature_sensor": "Temperature Sensor (Optional)",
@@ -22,7 +22,7 @@
           "elevation": "Your location's elevation in meters above sea level (used to calculate sea level pressure from station pressure).",
           "pressure_type": "Select whether your sensor provides absolute station pressure (QFE) or relative sea level pressure (QNH). Most sensors provide absolute pressure.",
           "hemisphere": "Your hemisphere for seasonal weather adjustments. Auto-detected from Home Assistant location (latitude >= 0 = North, < 0 = South).",
-          "forecast_model": "Choose forecast algorithm: Enhanced (combines both, recommended ~98% accuracy), Zambretti (classic, optimized for rising/falling pressure), or Negretti-Zambra (slide rule method, conservative)."
+          "forecast_model": "Choose forecast algorithm: Enhanced (combines both, recommended), Zambretti (classic, optimized for rising/falling pressure), or Negretti-Zambra (slide rule method, conservative)."
         }
       }
     },
@@ -64,7 +64,7 @@
           "rain_rate_sensor": "Precipitation rate sensor (mm/h or in/h). device_class='precipitation_intensity': full support — rainy + pouring. device_class='precipitation' (mm/in accumulation, e.g. Netatmo, Ecowitt): basic support — rainy only, no pouring. For full support with accumulation sensors create a template sensor (see README). (optional)",
           "solar_radiation_sensor": "Solar radiation sensor (W/m² or lux - automatically converted) for accurate cloudiness detection and feels-like temperature (optional)",
           "hemisphere": "Your hemisphere for seasonal weather adjustments. Auto-detected from Home Assistant location (latitude >= 0 = North, < 0 = South).",
-          "forecast_model": "Choose forecast algorithm: Enhanced (combines both, recommended ~98% accuracy), Zambretti (classic, optimized for rising/falling pressure), or Negretti-Zambra (slide rule method, conservative).",
+          "forecast_model": "Choose forecast algorithm: Enhanced (combines both, recommended), Zambretti (classic, optimized for rising/falling pressure), or Negretti-Zambra (slide rule method, conservative).",
           "language": "Select the language for forecast text output. Overrides the Home Assistant system language.",
           "enable_weather_entity": "Create a weather entity that can be used in weather cards and automations"
         }

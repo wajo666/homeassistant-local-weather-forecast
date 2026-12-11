@@ -70,45 +70,15 @@ class TestAnticycloneForecast:
             )
 
     def test_rain_probability_reduction_in_anticyclone(self):
-        """Test that rain probability is correctly reduced in high pressure."""
+        """Anticyclone forecast codes give low rain probability.
+
+        The code already contains the pressure level, so the probability is
+        the code's value (no second pressure adjustment).
+        """
         calc = RainProbabilityCalculator()
-
-        # Test case 1: Strong anticyclone (1038 hPa), stable
-        result1 = calc.calculate(
-            current_pressure=1037.0,
-            future_pressure=1038.0,
-            pressure_trend="steady",
-            forecast_code=1,  # "Fine weather"
-            forecast_letter="B"  # Base probability: 10%
-        )
-
-        # Should be significantly reduced:
-        # Base 10% - 20% (anticyclone) - 15% (stable) = 0% (clamped)
-        assert result1 <= 5, f"Strong anticyclone should have very low rain: {result1}%"
-
-        # Test case 2: Very strong anticyclone (1040 hPa)
-        result2 = calc.calculate(
-            current_pressure=1039.0,
-            future_pressure=1040.0,
-            pressure_trend="steady",
-            forecast_code=0,  # "Settled fine"
-            forecast_letter="A"  # Base probability: 5%
-        )
-
-        # Should be near zero
-        assert result2 <= 2, f"Very strong anticyclone should have minimal rain: {result2}%"
-
-        # Test case 3: Moderate high pressure (1028 hPa)
-        result3 = calc.calculate(
-            current_pressure=1027.0,
-            future_pressure=1028.0,
-            pressure_trend="steady",
-            forecast_code=3,  # "Fine, becoming less settled"
-            forecast_letter="D"  # Base probability: 20%
-        )
-
-        # Should be reduced but not zero (20% - 15% = 5%)
-        assert result3 < 15, f"Moderate high pressure should reduce rain: {result3}%"
+        assert calc.calculate(1037.0, 1038.0, "steady", 1, "B") == 10
+        assert calc.calculate(1039.0, 1040.0, "steady", 0, "A") == 5
+        assert calc.calculate(1027.0, 1028.0, "steady", 3, "D") == 20
 
     def test_daily_forecast_aggregation_in_anticyclone(self, hass):
         """Test that daily forecast correctly aggregates hourly anticyclone forecasts."""

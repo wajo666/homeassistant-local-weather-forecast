@@ -167,7 +167,7 @@ class TestGetCurrentConditionCode:
             weather_condition="cloudy"
         )
         
-        assert code == 13  # Cloudy
+        assert code == 11  # Cloudy (mildest cloudy code)
     
     def test_partly_cloudy_from_sensor(self):
         """Test partly cloudy detection."""
@@ -179,7 +179,7 @@ class TestGetCurrentConditionCode:
             weather_condition="partlycloudy"
         )
         
-        assert code == 10  # Partly cloudy
+        assert code == 4  # Partly cloudy
     
     def test_sunny_from_weather_sensor(self):
         """Test sunny detection from sensor."""
@@ -191,7 +191,7 @@ class TestGetCurrentConditionCode:
             weather_condition="sunny"
         )
         
-        assert code == 2  # Fine weather
+        assert code == 1  # Fine weather
     
     def test_fine_weather_detection(self):
         """Test detection of fine weather (high pressure) - fallback."""

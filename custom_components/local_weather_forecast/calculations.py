@@ -6,6 +6,7 @@ import math
 from typing import Optional
 
 from .const import (
+    CLEAR_SKY_INDEX_CLEAR,
     COMFORT_VERY_COLD,
     COMFORT_COLD,
     COMFORT_COOL,
@@ -36,7 +37,6 @@ from .const import (
     GRAVITY_CONSTANT,
     KELVIN_OFFSET,
     LAPSE_RATE,
-    PRESSURE_TREND_RISING,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -44,7 +44,8 @@ _LOGGER = logging.getLogger(__name__)
 
 def calculate_dewpoint(temperature: float, humidity: float) -> Optional[float]:
     """
-    Calculate dew point temperature using Magnus formula.
+    Calculate dew point temperature using the Magnus formula with the WMO
+    constants over water (WMO-No. 8, Annex 4.B: 17.62, 243.12 °C).
 
     Args:
         temperature: Temperature in °C
@@ -59,8 +60,8 @@ def calculate_dewpoint(temperature: float, humidity: float) -> Optional[float]:
 
     try:
         # Magnus formula constants
-        a = 17.27
-        b = 237.7
+        a = 17.62
+        b = 243.12
 
         # Calculate alpha
         alpha = ((a * temperature) / (b + temperature)) + math.log(humidity / 100.0)
@@ -212,7 +213,7 @@ def calculate_future_humidity(
         current_temperature: Current air temperature in °C
         current_humidity: Current relative humidity in %
         future_temperature: Predicted future temperature in °C
-        pressure_change: Pressure change in hPa (optional, for adiabatic effects)
+        pressure_change: Pressure change in hPa (unused, kept for compatibility)
     
     Returns:
         Predicted relative humidity in %, or None if calculation fails
@@ -243,13 +244,10 @@ def calculate_future_humidity(
         # Clamp to valid range [1, 100]
         future_humidity = max(1.0, min(100.0, future_humidity))
         
-        # Adiabatic correction for pressure changes (optional, small effect)
-        if abs(pressure_change) > PRESSURE_TREND_RISING:
-            # Rising pressure (compression) → slight moisture reduction
-            # Falling pressure (expansion) → slight moisture increase
-            # Rule of thumb: ±1% RH per ±10 hPa change
-            adiabatic_adjustment = -pressure_change * 0.1  # hPa → % RH
-            future_humidity = max(1.0, min(100.0, future_humidity + adiabatic_adjustment))
+        # No pressure correction: at a fixed temperature and moisture content
+        # the vapour pressure scales with pressure (a 10 hPa fall lowers RH by
+        # ~1 % of its value). The correction used up to 3.1.30 had the opposite
+        # sign; the effect is negligible either way.
         
         _LOGGER.debug(
             f"FutureRH: T={current_temperature:.1f}°C → {future_temperature:.1f}°C, "
@@ -300,88 +298,97 @@ def calculate_theoretical_max_solar_radiation(
     solar_elevation_deg: float,
     elevation_m: float = 0,
     linke_turbidity: float = 3.0,
-    solar_constant: float = 1361.0
+    solar_constant: float = 1361.0,
+    day_of_year: int | None = None,
 ) -> float:
-    """Calculate theoretical maximum solar radiation for clear sky conditions.
-    
-    This function implements WMO-compliant solar radiation calculation using:
-    - Solar elevation angle (from sun.sun entity)
-    - Station elevation above sea level
-    - Atmospheric turbidity (Linke turbidity factor)
-    - Solar constant at top of atmosphere
-    
-    The calculation accounts for:
-    1. Air mass (path length through atmosphere)
-    2. Atmospheric transmission (extinction due to aerosols, water vapor, etc.)
-    3. Elevation correction (thinner atmosphere at altitude)
-    
+    """Clear-sky global horizontal irradiance (W/m²), Ineichen & Perez (2002).
+
+    GHI = cg1 · I0 · sin(h) · exp(-cg2 · AM · (fh1 + fh2 · (TL - 1))) · exp(0.01 · AM^1.8)
+    with cg1 = 5.09e-5·z + 0.868, cg2 = 3.92e-5·z + 0.0387,
+    fh1 = exp(-z/8000), fh2 = exp(-z/1250) (z = station altitude in m),
+    AM = relative air mass (Kasten & Young 1989), TL = Linke turbidity,
+    I0 = solar constant corrected for the Earth-Sun distance.
+
+    This is the clear-sky model used e.g. by pvlib. Up to 3.1.30 a simple
+    exp(-0.09·AM·TL) beam formula was used, which left out diffuse light and
+    under-estimated the clear sky by ~35 % at low (winter) sun, so a partly
+    cloudy winter sky read as clear.
+
     Args:
-        solar_elevation_deg: Sun elevation angle in degrees (0-90)
-                            0° = horizon, 90° = zenith (directly overhead)
-        elevation_m: Station elevation in meters above sea level (default: 0)
-        linke_turbidity: Atmospheric turbidity factor (default: 3.0)
-                        Range: 2-6 (2=very clear, 3=urban, 6=very hazy)
-        solar_constant: Solar constant at top of atmosphere in W/m² (default: 1361)
-    
+        solar_elevation_deg: Sun elevation in degrees (0-90)
+        elevation_m: Station altitude in m
+        linke_turbidity: Linke turbidity (2 very clean, 3 typical rural/
+            mid-latitude, 4-5 hazy/urban)
+        solar_constant: Solar constant in W/m²
+        day_of_year: Day of year for the Earth-Sun distance (None = today)
+
     Returns:
-        Theoretical maximum clear-sky solar radiation in W/m²
-        Returns 0.0 if sun is below horizon (elevation ≤ 0°)
-    
-    References:
-        - WMO-No. 8: Guide to Instruments and Methods of Observation (2018)
-        - Iqbal, M. (1983): An Introduction to Solar Radiation
-        - Kasten & Young formula for air mass
-        - Linke turbidity model for atmospheric transmission
-    
-    Example:
-        >>> # Noon in summer at sea level
-        >>> calculate_theoretical_max_solar_radiation(60.0, 0, 3.0)
-        948.2  # W/m²
-        
-        >>> # Same conditions at 1000m elevation
-        >>> calculate_theoretical_max_solar_radiation(60.0, 1000, 3.0)
-        1062.0  # W/m² (12% higher due to thinner atmosphere)
+        Clear-sky GHI in W/m² (0 when the sun is below the horizon)
     """
-    # Sun below horizon - no solar radiation
     if solar_elevation_deg <= 0:
         return 0.0
-    
-    # Calculate air mass using simplified formula
-    # Air mass = path length through atmosphere relative to zenith
-    solar_elevation_rad = math.radians(solar_elevation_deg)
-    sin_elev = math.sin(solar_elevation_rad)
-    
-    if solar_elevation_deg < 5:
-        # Safety limit for very low sun angles
-        # (exact formula becomes unstable near horizon)
-        air_mass = 10.0
-    else:
-        # Standard formula: air_mass = 1 / sin(elevation)
-        air_mass = 1.0 / sin_elev
-    
-    # Calculate atmospheric transmission using Linke turbidity model
-    # transmission = exp(-0.09 * air_mass * turbidity)
-    # This accounts for extinction by aerosols, water vapor, and gases
-    transmission = math.exp(-0.09 * air_mass * linke_turbidity)
-    
-    # Calculate clear-sky radiation at sea level
-    # Combines solar constant, transmission, and geometric factor (sin elevation)
-    max_solar_sea_level = solar_constant * transmission * sin_elev
-    
-    # Apply elevation correction
-    # Solar radiation increases ~12% per 1000m elevation
-    # (due to thinner atmosphere = less extinction)
-    elevation_factor = 1 + (elevation_m / 1000) * 0.12
-    
-    theoretical_max = max_solar_sea_level * elevation_factor
-    
-    _LOGGER.debug(
-        f"SolarRadiation: elevation={solar_elevation_deg:.1f}°, "
-        f"altitude={elevation_m}m, air_mass={air_mass:.2f}, "
-        f"transmission={transmission:.3f}, theoretical_max={theoretical_max:.0f} W/m²"
+    if day_of_year is None:
+        from datetime import date
+        day_of_year = date.today().timetuple().tm_yday
+    i0 = solar_constant * (1 + 0.033 * math.cos(2 * math.pi * day_of_year / 365.0))
+
+    sin_elev = math.sin(math.radians(solar_elevation_deg))
+    air_mass = 1.0 / (sin_elev + 0.50572 * (solar_elevation_deg + 6.07995) ** -1.6364)
+
+    z = max(0.0, float(elevation_m or 0))
+    cg1 = 5.09e-5 * z + 0.868
+    cg2 = 3.92e-5 * z + 0.0387
+    fh1 = math.exp(-z / 8000.0)
+    fh2 = math.exp(-z / 1250.0)
+
+    ghi = (
+        cg1 * i0 * sin_elev
+        * math.exp(-cg2 * air_mass * (fh1 + fh2 * (linke_turbidity - 1)))
+        * math.exp(0.01 * air_mass ** 1.8)
     )
-    
-    return theoretical_max
+    _LOGGER.debug(
+        f"ClearSky: elevation={solar_elevation_deg:.1f}°, altitude={z:.0f} m, "
+        f"AM={air_mass:.2f}, TL={linke_turbidity} → GHI={ghi:.0f} W/m²"
+    )
+    return max(0.0, ghi)
+
+
+def cloud_cover_from_clear_sky_index(clear_sky_index: float) -> float:
+    """Cloud cover (0-100 %) from the clear-sky index k = GHI / clear-sky GHI.
+
+    Kasten & Czeplak (1980): k = 1 - 0.75 · (N/8)^3.4, inverted for N.
+    k is first divided by CLEAR_SKY_INDEX_CLEAR: a clear sky measures below
+    the model when the air is hazier than the assumed turbidity or the sensor
+    (e.g. lux converted to W/m²) reads a little low, so k >= 0.85 is clear.
+    Use a time-averaged k: an instantaneous value only says whether the sun
+    disc is covered right now.
+
+    Args:
+        clear_sky_index: Measured / clear-sky radiation
+
+    Returns:
+        Cloud cover in % (0 clear ... 100 overcast)
+    """
+    k = max(0.0, clear_sky_index) / CLEAR_SKY_INDEX_CLEAR
+    if k >= 1.0:
+        return 0.0
+    if k <= 0.25:
+        return 100.0
+    return 100.0 * ((1.0 - k) / 0.75) ** (1 / 3.4)
+
+
+def cloud_cover_to_condition(cloud_cover: float) -> str:
+    """HA sky condition from cloud cover, by oktas (NWS sky cover terms).
+
+    0-2 oktas (sunny / mostly sunny) → "sunny", 3-5 oktas (partly cloudy) →
+    "partlycloudy", 6-8 oktas (mostly cloudy / overcast) → "cloudy".
+    """
+    oktas = cloud_cover / 12.5
+    if oktas < 2.5:
+        return "sunny"
+    if oktas < 5.5:
+        return "partlycloudy"
+    return "cloudy"
 
 
 def calculate_heat_index(temperature: float, humidity: float) -> Optional[float]:
@@ -894,143 +901,68 @@ def interpolate_forecast(
 
 
 def calculate_visibility_from_humidity(humidity: float, temperature: float) -> Optional[float]:
-    """
-    Estimate visibility based on humidity and temperature (WMO compliant).
+    """Estimate visibility (km) from relative humidity.
 
-    WMO Visibility Categories (WMO-No. 8, Manual of Codes):
-    - Excellent:  > 40 km  (RH < 50%)
-    - Very good:  20-40 km (RH 50-60%)
-    - Good:       10-20 km (RH 60-70%)
-    - Moderate:   4-10 km  (RH 70-80%)
-    - Poor:       2-4 km   (RH 80-85%)
-    - Very poor:  1-2 km   (RH 85-90%)
-    - Mist:       1-5 km   (RH 90-95%, WMO Code 30)
-    - Fog:        < 1 km   (RH > 95%, WMO Codes 10-12)
+    Gultepe et al. (2006), J. Appl. Meteor. Climatol. 45, 1469-1480:
+    Vis = -5.19e-10 · RH^5.44 + 40 km, fitted to observations in fog and
+    haze. RH 50 % → ~39 km, 80 % → ~28 km, 90 % → ~18 km, 95 % → ~10 km,
+    98 % → ~5 km, 100 % → 0.6 km. Humidity alone does not make fog: fog
+    and mist are decided from the dew point spread and applied on top
+    (apply_fog_visibility), so without fog the result is never below 1 km.
 
-    Note: Further fog adjustments based on dewpoint spread are applied
-    in weather.py native_visibility() method.
+    Up to 3.1.30 a step table gave 0.8 km (fog) from RH 90 % and 1.5 km
+    from RH 85 %, so every humid night and every rain showed fog-level
+    visibility.
 
     Args:
         humidity: Relative humidity in %
-        temperature: Temperature in °C (currently not used, reserved for future enhancements)
+        temperature: Temperature in °C (not used)
 
     Returns:
-        Estimated visibility in km, or None if not calculable
-
-    References:
-        - WMO-No. 8: Manual of Codes, Volume I.1
-        - WMO-No. 306: Manual on Codes, International Codes
+        Estimated visibility in km, or None for invalid humidity
     """
     if humidity <= 0 or humidity > 100:
         return None
-
-    try:
-        # WMO-compliant visibility categories (8 levels for better granularity)
-        if humidity > 95:
-            # Dense fog conditions (RH > 95%, WMO Codes 11-12)
-            # Visibility: < 1000m (fog definition)
-            return 0.5  # 500m (will be further reduced by fog adjustments if dewpoint spread < 0.5)
-        elif humidity > 90:
-            # Light fog/heavy mist (RH 90-95%, WMO Code 10/30)
-            # Visibility: ~1 km (borderline fog/mist)
-            return 0.8  # 800m (approaching fog threshold)
-        elif humidity > 85:
-            # Mist (RH 85-90%, WMO Code 30)
-            # Visibility: 1-5 km (mist definition)
-            return 1.5  # 1.5km (middle of mist range)
-        elif humidity > 80:
-            # Poor visibility (RH 80-85%)
-            # Visibility: 2-4 km
-            return 3.0  # 3km (poor visibility)
-        elif humidity > 70:
-            # Moderate visibility (RH 70-80%)
-            # Visibility: 4-10 km
-            return 7.0  # 7km (moderate visibility)
-        elif humidity > 60:
-            # Good visibility (RH 60-70%)
-            # Visibility: 10-20 km
-            return 15.0  # 15km (good visibility)
-        elif humidity > 50:
-            # Very good visibility (RH 50-60%)
-            # Visibility: 20-40 km
-            return 30.0  # 30km (very good visibility)
-        else:
-            # Excellent visibility (RH < 50%)
-            # Visibility: > 40 km
-            return 50.0  # 50km (excellent visibility)
-
-        # Note: Temperature correction could be added in future:
-        # - Cold air (< 0°C): visibility *= 1.1 (clearer air, less water vapor)
-        # - Hot air (> 30°C): visibility *= 0.9 (more haze, heat shimmer)
-        # - Exception: Ice fog at < -20°C: visibility can drop dramatically
-
-    except (ValueError, ZeroDivisionError):
-        return None
+    return round(max(0.1, min(40.0, 40.0 - 5.19e-10 * humidity ** 5.44)), 1)
 
 
-def calculate_uv_index_from_solar_radiation(solar_radiation: float) -> Optional[float]:
-    """
-    Calculate UV Index from solar radiation.
+def calculate_uv_index_from_solar_radiation(
+    solar_radiation: float,
+    solar_elevation_deg: float,
+    clear_sky_radiation: float,
+    elevation_m: float = 0,
+) -> Optional[float]:
+    """Estimate the UV index from the sun height and the measured radiation.
 
-    UV Index is derived from the UV-B component of solar radiation.
-    Approximate formula: UV Index ≈ Solar Radiation (W/m²) × 0.04 to 0.05
+    Clear sky: UVI = 12.5 · cos(SZA)^2.42 (Madronich 2007, total ozone
+    ~300 DU), +10 % per 1000 m altitude (WHO Global Solar UV Index guide).
+    Clouds: scaled by the clear-sky index k = measured / clear-sky radiation
+    raised to 0.75, since clouds attenuate UV less than total radiation
+    (Calbo et al. 2005), capped at 1.25 for cloud-edge enhancement.
+
+    Up to 3.1.30 UVI was 0.04 · W/m², i.e. UV 8 at 200 W/m² and the
+    maximum of 15 from 375 W/m² - about four times too high and blind to
+    the sun height (ozone path).
 
     Args:
-        solar_radiation: Solar radiation in W/m²
+        solar_radiation: Measured global radiation in W/m²
+        solar_elevation_deg: Sun elevation in degrees
+        clear_sky_radiation: Clear-sky radiation for the same moment, W/m²
+        elevation_m: Station altitude in m
 
     Returns:
-        UV Index (0-15+), or None if calculation fails
-
-    Examples:
-        - 1000 W/m² → UV Index 10-11
-        - 500 W/m² → UV Index 5-6
-        - 200 W/m² → UV Index 2-3
+        UV index (0-15), or None for invalid input
     """
-    if solar_radiation < 0:
+    if solar_radiation is None or solar_radiation < 0:
         return None
-
-    try:
-        # Base conversion factor (UV-B is about 4-5% of total solar radiation)
-        uv_index = solar_radiation * 0.04
-
-
-        # UV index is capped at reasonable maximum
-        uv_index = min(uv_index, 15.0)
-
-        return round(uv_index, 1)
-    except (ValueError, ZeroDivisionError):
-        return None
-
-
-def calculate_solar_radiation_from_uv_index(uv_index: float) -> Optional[float]:
-    """
-    Calculate solar radiation from UV Index.
-
-    Inverse of UV Index calculation. This estimates total solar radiation
-    from the UV-B component measurement.
-
-    Args:
-        uv_index: UV Index (0-15+)
-
-    Returns:
-        Estimated solar radiation in W/m², or None if calculation fails
-
-    Examples:
-        - UV Index 10 → ~1000 W/m²
-        - UV Index 5 → ~500 W/m²
-        - UV Index 2 → ~200 W/m²
-    """
-    if uv_index < 0:
-        return None
-
-    try:
-        # Reverse calculation: solar_radiation = uv_index / 0.04
-        solar_radiation = uv_index / 0.04
-
-
-        return round(solar_radiation, 1)
-    except (ValueError, ZeroDivisionError):
-        return None
+    if solar_elevation_deg is None or solar_elevation_deg <= 0:
+        return 0.0
+    mu = math.sin(math.radians(min(90.0, solar_elevation_deg)))
+    uvi_clear = 12.5 * mu ** 2.42 * (1 + 0.10 * max(0.0, elevation_m or 0) / 1000.0)
+    if not clear_sky_radiation or clear_sky_radiation <= 0:
+        return round(min(15.0, uvi_clear), 1)
+    k = min(1.25, solar_radiation / clear_sky_radiation)
+    return round(min(15.0, uvi_clear * k ** 0.75), 1)
 
 
 def get_snow_risk(
@@ -1500,8 +1432,8 @@ def calculate_sea_level_pressure(
 
 
 def get_beaufort_number(wind_speed: float) -> int:
-    """Get Beaufort scale number from wind speed (m/s)."""
-    if wind_speed < 0.5:
+    """Beaufort number from wind speed (m/s), WMO table (calm 0-0.2 m/s)."""
+    if wind_speed < 0.3:
         return 0  # Calm
     elif wind_speed < 1.6:
         return 1  # Light air

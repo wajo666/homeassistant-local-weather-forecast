@@ -35,27 +35,25 @@ class TestMapZambrettiToLetter:
 
     def test_map_letter_x(self):
         """Test mapping for letter X."""
-        # FIXED: z=9 now maps to 'F' (Fairly Fine) for high pressure + steady
-        # z=18 still maps to 'X' (Very Unsettled)
-        assert _map_zambretti_to_letter(9) == "F"
+        # z=9 (falling, very low pressure) and z=18 (steady) are both "Very unsettled, rain"
+        assert _map_zambretti_to_letter(9) == "X"
         assert _map_zambretti_to_letter(18) == "X"
 
     def test_map_letter_z(self):
         """Test mapping for letter Z (extreme conditions - low pressure recovery)."""
-        # z=19 is now 'B' (Fine) - high pressure with rising trend
-        # Only z=32-33 map to 'Z' (extreme rising pressure - storm recovery)
+        # z=19 (steady, very low pressure) and z=32 (rising from a deep low)
+        assert _map_zambretti_to_letter(19) == "Z"
         assert _map_zambretti_to_letter(32) == "Z"
         assert _map_zambretti_to_letter(33) == "Z"
 
-    def test_map_letter_b_high_pressure_rising(self):
-        """Test mapping for z=19 - high pressure (~1040 hPa) with rising trend."""
-        # z=19 occurs at ~1040 hPa with rising trend
-        # This is stable anticyclone → should be Fine weather (B), not Stormy (Z)
-        assert _map_zambretti_to_letter(19) == "B"
+    def test_map_letter_rising_scale_start(self):
+        """Rising scale starts at z=20 (A), z=21 (B), z=22 (C "Becoming fine")."""
+        assert _map_zambretti_to_letter(20) == "A"
+        assert _map_zambretti_to_letter(21) == "B"
+        assert _map_zambretti_to_letter(22) == "C"
 
     def test_map_letter_f(self):
         """Test mapping for letter F."""
-        assert _map_zambretti_to_letter(22) == "F"
         assert _map_zambretti_to_letter(23) == "F"
 
     def test_map_unknown_fallback(self):
@@ -103,21 +101,18 @@ class TestMapZambrettiToForecast:
 
     def test_map_extreme_conditions(self):
         """Test mapping for extreme weather conditions (low pressure recovery)."""
-        # Only z=32-33 map to 25 (Stormy) - extreme rising pressure (storm recovery)
-        # z=19 is now mapped to 1 (Fine) - high pressure with rising trend
+        # z=19 (steady scale end) and z=32 (rising scale end) are "Stormy, much rain"
+        assert _map_zambretti_to_forecast(19) == 25
         assert _map_zambretti_to_forecast(32) == 25
         assert _map_zambretti_to_forecast(33) == 25
 
-    def test_map_z19_high_pressure_rising(self):
-        """Test z=19 mapping - high pressure (~1040 hPa) with rising trend."""
-        # z=19 occurs at ~1040 hPa with rising trend
-        # Rising formula: z = round(185 - 0.16 * 1040) = 19
-        # This is stable anticyclone → should map to 1 (Fine), not 25 (Stormy)
-        assert _map_zambretti_to_forecast(19) == 1
+    def test_map_falling_scale_end(self):
+        """z=9 (falling below ~985 hPa) is "Very unsettled, rain" (X)."""
+        assert _map_zambretti_to_forecast(9) == 23
 
     def test_map_fixed_z22(self):
-        """Test that z=22 has correct mapping (was missing)."""
-        assert _map_zambretti_to_forecast(22) == 5
+        """z=22 is "Becoming fine" (C), z=23 "Fairly fine, improving" (F)."""
+        assert _map_zambretti_to_forecast(22) == 2
         assert _map_zambretti_to_forecast(23) == 5
 
     def test_map_unmapped_number(self):

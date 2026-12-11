@@ -1,7 +1,6 @@
 """Sensor platform for Local Weather Forecast integration."""
 from __future__ import annotations
 
-import asyncio
 from datetime import datetime, timedelta, timezone
 import logging
 import math
@@ -64,7 +63,7 @@ from .const import (
     FORECAST_MODEL_ZAMBRETTI,
 )
 from .forecast_data import PRESSURE_SYSTEMS, CONDITIONS
-from .zambretti import calculate_zambretti_forecast
+from .zambretti import calculate_zambretti_forecast, zambretti_wind_factors
 from .negretti_zambra import calculate_negretti_zambra_forecast
 from .calculations import (
     classify_precipitation_type,
@@ -97,6 +96,73 @@ from .unit_conversion import UnitConverter
 from .entity_ids import resolve_entity_id
 
 _LOGGER = logging.getLogger(__name__)
+
+
+# Forecast code (0-25) → expected weather in the next 6 h and the 6-12 h after,
+# from the forecast text. States: 0 sunny, 1 partly cloudy, 2 showers,
+# 3 cloudy, 4 rainy, 5 pouring. A barometer cannot tell thunderstorms (that
+# needs convection), so "stormy" codes are heavy rain, not lightning.
+FORECAST_CODE_STATES: dict[int, list[int]] = {
+    0: [0, 0],   # Settled fine
+    1: [0, 0],   # Fine weather
+    2: [1, 0],   # Becoming fine
+    3: [0, 1],   # Fine, becoming less settled
+    4: [1, 2],   # Fine, possible showers
+    5: [1, 0],   # Fairly fine, improving
+    6: [2, 1],   # Fairly fine, possible showers early
+    7: [1, 2],   # Fairly fine, showery later
+    8: [2, 1],   # Showery early, improving
+    9: [2, 1],   # Changeable, mending
+    10: [1, 2],  # Fairly fine, showers likely
+    11: [3, 1],  # Rather unsettled, clearing later
+    12: [3, 2],  # Unsettled, probably improving
+    13: [2, 2],  # Showery, bright intervals
+    14: [2, 4],  # Showery, becoming more unsettled
+    15: [2, 4],  # Changeable, some rain
+    16: [4, 2],  # Unsettled, short fine intervals
+    17: [3, 4],  # Unsettled, rain later
+    18: [4, 4],  # Unsettled, rain at times
+    19: [4, 2],  # Very unsettled, finer at times
+    20: [4, 5],  # Rain at times, worse later
+    21: [4, 5],  # Rain at times, becoming very unsettled
+    22: [4, 4],  # Rain at frequent intervals
+    23: [4, 5],  # Very unsettled, rain
+    24: [5, 4],  # Stormy, possibly improving
+    25: [5, 5],  # Stormy, much rain
+}
+
+# Precipitation chance per expected weather state. General values for any
+# location (what the state means for people), not tuned to a station:
+# sunny 2 %, partly cloudy 15 %, showers 40 %, cloudy 30 %, rainy 70 %,
+# pouring 90 %, lightning 95 %
+STATE_RAIN_PROBABILITY = {0: 2, 1: 15, 2: 40, 3: 30, 4: 70, 5: 90, 6: 95}
+
+
+def forecast_code_to_states(forecast_num: int) -> list[int]:
+    """Weather states [next 6 h, 6-12 h] for a forecast code (0-25)."""
+    return list(FORECAST_CODE_STATES.get(forecast_num, [3, 3]))
+
+
+def estimate_rain_probability(forecast_states: list[int]) -> list[int]:
+    """Precipitation chance [6 h, 12 h] from the forecast states.
+
+    The 12 h value moves with the trend between the two periods
+    (improving -10/-15 %, worsening +10/+20 %).
+    """
+    state_6h = forecast_states[0] if len(forecast_states) > 0 else 3
+    state_12h = forecast_states[1] if len(forecast_states) > 1 else 3
+    prob_6h = STATE_RAIN_PROBABILITY.get(state_6h, 30)
+    prob_12h = STATE_RAIN_PROBABILITY.get(state_12h, 30)
+    trend = state_12h - state_6h
+    if trend < -1:
+        prob_12h = max(5, prob_12h - 15)
+    elif trend == -1:
+        prob_12h = max(5, prob_12h - 10)
+    elif trend == 1:
+        prob_12h = min(95, prob_12h + 10)
+    elif trend > 1:
+        prob_12h = min(95, prob_12h + 20)
+    return [prob_6h, prob_12h]
 
 # Spike filter: readings needed (and minimum time span) to accept a level step
 LEVEL_STEP_CONFIRMATIONS = 3
@@ -502,7 +568,10 @@ class LocalForecastMainSensor(LocalWeatherForecastEntity):
             p0 = self._calculate_sea_level_pressure(pressure or 1013.25, avg_temp, elevation)
 
         # Calculate wind factors
-        wind_data = self._calculate_wind_data(wind_direction or 0.0, wind_speed or 0.0)
+        hemisphere = self.config_entry.data.get(CONF_HEMISPHERE, DEFAULT_HEMISPHERE)
+        wind_data = self._calculate_wind_data(
+            wind_direction or 0.0, wind_speed or 0.0, hemisphere
+        )
 
         # Get pressure change from statistics sensor
         pressure_change = await self._get_sensor_value(
@@ -517,11 +586,10 @@ class LocalForecastMainSensor(LocalWeatherForecastEntity):
 
         # Calculate Zambretti forecast
         zambretti_forecast = calculate_zambretti_forecast(
-            p0 or 1013.25, pressure_change or 0.0, wind_data, lang_index
+            p0 or 1013.25, pressure_change or 0.0, wind_data, lang_index, hemisphere
         )
 
         # Calculate Negretti & Zambra forecast
-        hemisphere = self.config_entry.data.get(CONF_HEMISPHERE, DEFAULT_HEMISPHERE)
         neg_zam_forecast = calculate_negretti_zambra_forecast(
             p0 or 1013.25, pressure_change or 0.0, wind_data, lang_index, elevation, hemisphere
         )
@@ -733,19 +801,10 @@ class LocalForecastMainSensor(LocalWeatherForecastEntity):
         return calculate_sea_level_pressure(pressure, temperature, elevation)
 
     def _calculate_wind_data(
-        self, wind_direction: float, wind_speed: float
+        self, wind_direction: float, wind_speed: float, hemisphere: str = "north"
     ) -> list:
         """Calculate wind direction data."""
-        # Wind speed factor
-        wind_speed_fak = 1 if wind_speed >= 1 else 0
-
-        # Wind bearing factor (N/S/other)
-        if 135 <= wind_direction <= 225:
-            wind_fak = 2  # South
-        elif wind_direction >= 315 or wind_direction <= 45:
-            wind_fak = 0  # North
-        else:
-            wind_fak = 1  # East/West
+        wind_fak, wind_speed_fak = zambretti_wind_factors(wind_direction, wind_speed, hemisphere)
 
         # Wind direction text
         dir_text = self._get_wind_direction_text(wind_direction)
@@ -1561,10 +1620,10 @@ class LocalForecastZambrettiDetailSensor(LocalWeatherForecastEntity):
             self._last_update_time = reference_time
 
         # Map forecast number to weather states
-        forecast_states = self._map_forecast_to_states(forecast_num)
+        forecast_states = forecast_code_to_states(forecast_num)
 
         # Estimate rain probability based on states
-        rain_prob = self._estimate_rain_probability(forecast_states)
+        rain_prob = estimate_rain_probability(forecast_states)
 
         # Check if sun is below horizon for icon selection
         sun_state = self.hass.states.get("sun.sun")
@@ -1621,43 +1680,6 @@ class LocalForecastZambrettiDetailSensor(LocalWeatherForecastEntity):
         """Handle main sensor updates."""
         await self._throttled_update(self._update_from_main, throttle=False)
 
-    def _map_forecast_to_states(self, forecast_num: int) -> list[int]:
-        """Map forecast number to weather states [6h, 12h].
-
-        States: 0=sunny, 1=partlycloudy, 2=partlycloudyrain, 3=cloudy,
-                4=rainy, 5=pouring, 6=lightning-rainy
-        """
-        # Based on original weather_forecast.yaml mapping
-        state_map = {
-            0: [0, 0],   # Settled fine
-            1: [1, 1],   # Fine weather
-            2: [2, 1],   # Becoming fine
-            3: [1, 2],   # Fine, becoming less settled
-            4: [1, 1],   # Fine, possible showers
-            5: [1, 0],   # Fairly fine, improving
-            6: [2, 1],   # Fairly fine, possible showers early
-            7: [1, 4],   # Fairly fine, showery later
-            8: [4, 2],   # Showery early, improving
-            9: [4, 4],   # Changeable, mending
-            10: [1, 1],  # Fairly fine, showers likely
-            11: [3, 1],  # Rather unsettled, clearing later
-            12: [3, 3],  # Unsettled, probably improving
-            13: [2, 2],  # Showery, bright intervals
-            14: [4, 5],  # Showery, becoming more unsettled
-            15: [4, 4],  # Changeable, some rain
-            16: [2, 2],  # Unsettled, short fine intervals
-            17: [2, 4],  # Unsettled, rain later
-            18: [2, 2],  # Unsettled, rain at times
-            19: [5, 5],  # Very unsettled, finer at times
-            20: [2, 4],  # Rain at times, worse later
-            21: [4, 4],  # Rain at times, becoming very unsettled
-            22: [4, 4],  # Rain at frequent intervals
-            23: [6, 4],  # Very unsettled, rain
-            24: [6, 6],  # Stormy, possibly improving
-            25: [6, 6],  # Stormy, much rain
-        }
-        return state_map.get(forecast_num, [3, 3])
-
     def _get_icon_for_forecast(self, state: int, is_night: bool = False) -> str:
         """Map weather state to icon."""
         # Icon mapping: [day_icon, night_icon]
@@ -1672,54 +1694,6 @@ class LocalForecastZambrettiDetailSensor(LocalWeatherForecastEntity):
         }
         icons = icon_map.get(state, ("mdi:weather-cloudy", "mdi:weather-cloudy"))
         return icons[1] if is_night else icons[0]
-
-    def _estimate_rain_probability(self, forecast_states: list[int]) -> list[int]:
-        """Estimate rain probability based on scientific meteorological standards.
-
-        Based on WMO Technical Note No. 13 and NOAA forecasting guidelines.
-        Uses state-based base probabilities with trend adjustments.
-
-        States: 0=sunny, 1=partlycloudy, 2=partlycloudyrain, 3=cloudy,
-                4=rainy, 5=pouring, 6=lightning-rainy
-        """
-        # Extract 6h and 12h states
-        state_6h = forecast_states[0] if len(forecast_states) > 0 else 3
-        state_12h = forecast_states[1] if len(forecast_states) > 1 else 3
-
-        # Base probabilities by state (WMO/NOAA scientific values)
-        # These represent measured probability of measurable precipitation (≥0.1mm)
-        base_prob = {
-            0: 2,    # sunny - anticyclonic, very low probability
-            1: 15,   # partlycloudy - stable air mass, low probability
-            2: 40,   # partly rainy - scattered showers possible
-            3: 30,   # cloudy - overcast but no active precipitation
-            4: 70,   # rainy - active precipitation expected
-            5: 90,   # pouring - heavy rain, high certainty
-            6: 95,   # lightning - thunderstorms, very high certainty
-        }
-
-        prob_6h = base_prob.get(state_6h, 30)
-        prob_12h = base_prob.get(state_12h, 30)
-
-        # Trend adjustment (meteorological principle: continuity and persistence)
-        trend = state_12h - state_6h
-
-        if trend < -1:  # Rapidly improving (e.g., storm clearing)
-            prob_12h = max(5, prob_12h - 15)
-        elif trend == -1:  # Improving (e.g., clearing skies)
-            prob_12h = max(5, prob_12h - 10)
-        elif trend == 0:  # Stable (persistence principle)
-            pass  # No adjustment - current conditions persist
-        elif trend == 1:  # Worsening (e.g., clouds thickening)
-            prob_12h = min(95, prob_12h + 10)
-        elif trend > 1:  # Rapidly worsening (e.g., approaching front)
-            prob_12h = min(95, prob_12h + 20)
-
-        # Clamp to valid percentage range
-        prob_6h = max(0, min(100, prob_6h))
-        prob_12h = max(0, min(100, prob_12h))
-
-        return [prob_6h, prob_12h]
 
     @property
     def native_value(self) -> str | None:
@@ -1886,10 +1860,10 @@ class LocalForecastNegZamDetailSensor(LocalWeatherForecastEntity):
             self._last_update_time = reference_time
 
         # Map forecast number to weather states (slightly different from Zambretti)
-        forecast_states = self._map_forecast_to_states(forecast_num)
+        forecast_states = forecast_code_to_states(forecast_num)
 
         # Estimate rain probability based on states
-        rain_prob = self._estimate_rain_probability(forecast_states)
+        rain_prob = estimate_rain_probability(forecast_states)
 
         # Check if sun is below horizon for icon selection
         sun_state = self.hass.states.get("sun.sun")
@@ -1946,44 +1920,6 @@ class LocalForecastNegZamDetailSensor(LocalWeatherForecastEntity):
         """Handle main sensor updates."""
         await self._throttled_update(self._update_from_main, throttle=False)
 
-    def _map_forecast_to_states(self, forecast_num: int) -> list[int]:
-        """Map forecast number to weather states [6h, 12h].
-
-        Negretti-Zambra has slightly different mapping than Zambretti.
-        States: 0=sunny, 1=partlycloudy, 2=partlycloudyrain, 3=cloudy,
-                4=rainy, 5=pouring, 6=lightning-rainy
-        """
-        # Based on original weather_forecast.yaml for neg_zam_detail
-        state_map = {
-            0: [0, 0],   # Settled fine
-            1: [1, 1],   # Fine weather
-            2: [2, 1],   # Becoming fine
-            3: [1, 2],   # Fine, becoming less settled
-            4: [2, 2],   # Fine, possible showers
-            5: [2, 1],   # Fairly fine, improving
-            6: [2, 1],   # Fairly fine, possible showers early
-            7: [1, 4],   # Fairly fine, showery later
-            8: [4, 2],   # Showery early, improving
-            9: [4, 4],   # Changeable, mending
-            10: [2, 2],  # Fairly fine, showers likely
-            11: [3, 1],  # Rather unsettled, clearing later
-            12: [3, 3],  # Unsettled, probably improving
-            13: [2, 2],  # Showery, bright intervals
-            14: [4, 5],  # Showery, becoming more unsettled
-            15: [4, 4],  # Changeable, some rain
-            16: [2, 2],  # Unsettled, short fine intervals
-            17: [2, 4],  # Unsettled, rain later
-            18: [2, 2],  # Unsettled, rain at times
-            19: [5, 5],  # Very unsettled, finer at times
-            20: [2, 4],  # Rain at times, worse later
-            21: [4, 4],  # Rain at times, becoming very unsettled
-            22: [4, 4],  # Rain at frequent intervals
-            23: [4, 4],  # Very unsettled, rain
-            24: [6, 4],  # Stormy, possibly improving
-            25: [6, 6],  # Stormy, much rain
-        }
-        return state_map.get(forecast_num, [3, 3])
-
     def _get_icon_for_forecast(self, state: int, is_night: bool = False) -> str:
         """Map weather state to icon."""
         # Icon mapping: [day_icon, night_icon]
@@ -1998,56 +1934,6 @@ class LocalForecastNegZamDetailSensor(LocalWeatherForecastEntity):
         }
         icons = icon_map.get(state, ("mdi:weather-cloudy", "mdi:weather-cloudy"))
         return icons[1] if is_night else icons[0]
-
-    def _estimate_rain_probability(self, forecast_states: list[int]) -> list[int]:
-        """Estimate rain probability based on scientific meteorological standards.
-
-        Based on WMO Technical Note No. 13 and NOAA forecasting guidelines.
-        Uses state-based base probabilities with trend adjustments.
-
-        Negretti-Zambra uses same scientific method as Zambretti for consistency.
-
-        States: 0=sunny, 1=partlycloudy, 2=partlycloudyrain, 3=cloudy,
-                4=rainy, 5=pouring, 6=lightning-rainy
-        """
-        # Extract 6h and 12h states
-        state_6h = forecast_states[0] if len(forecast_states) > 0 else 3
-        state_12h = forecast_states[1] if len(forecast_states) > 1 else 3
-
-        # Base probabilities by state (WMO/NOAA scientific values)
-        # These represent measured probability of measurable precipitation (≥0.1mm)
-        base_prob = {
-            0: 2,    # sunny - anticyclonic, very low probability
-            1: 15,   # partlycloudy - stable air mass, low probability
-            2: 40,   # partly rainy - scattered showers possible
-            3: 30,   # cloudy - overcast but no active precipitation
-            4: 70,   # rainy - active precipitation expected
-            5: 90,   # pouring - heavy rain, high certainty
-            6: 95,   # lightning - thunderstorms, very high certainty
-        }
-
-        prob_6h = base_prob.get(state_6h, 30)
-        prob_12h = base_prob.get(state_12h, 30)
-
-        # Trend adjustment (meteorological principle: continuity and persistence)
-        trend = state_12h - state_6h
-
-        if trend < -1:  # Rapidly improving (e.g., storm clearing)
-            prob_12h = max(5, prob_12h - 15)
-        elif trend == -1:  # Improving (e.g., clearing skies)
-            prob_12h = max(5, prob_12h - 10)
-        elif trend == 0:  # Stable (persistence principle)
-            pass  # No adjustment - current conditions persist
-        elif trend == 1:  # Worsening (e.g., clouds thickening)
-            prob_12h = min(95, prob_12h + 10)
-        elif trend > 1:  # Rapidly worsening (e.g., approaching front)
-            prob_12h = min(95, prob_12h + 20)
-
-        # Clamp to valid percentage range
-        prob_6h = max(0, min(100, prob_6h))
-        prob_12h = max(0, min(100, prob_12h))
-
-        return [prob_6h, prob_12h]
 
     @property
     def native_value(self) -> str | None:
@@ -2665,58 +2551,9 @@ class LocalForecastRainProbabilitySensor(LocalWeatherForecastEntity):
             _LOGGER.debug(f"RainProb: [NEGRETTI MODEL] Using only Negretti (weight=1.0)")
 
         else:  # FORECAST_MODEL_ENHANCED (default)
-            # Use BOTH models with dynamic weighting from combined_model
-            # (probabilities already loaded above)
-            _LOGGER.debug(f"RainProb: [ENHANCED] Using dynamic weighting")
-
-            # ✅ Get dynamic weights from combined_model
-            # Same logic as Enhanced sensor for consistency
-
-            # Get current pressure
-            current_pressure = 1013.25  # Default
-            pressure_sensor = self.hass.states.get(resolve_entity_id(self.hass, "sensor.local_forecast_pressure"))
-            if pressure_sensor and pressure_sensor.state not in ("unknown", "unavailable", None):
-                try:
-                    current_pressure = float(pressure_sensor.state)
-                except (ValueError, TypeError):
-                    pass
-
-            # Get pressure change
-            pressure_change_sensor = self.hass.states.get(resolve_entity_id(self.hass, "sensor.local_forecast_pressurechange"))
-            pressure_change = 0.0
-            if pressure_change_sensor and pressure_change_sensor.state not in ("unknown", "unavailable", None):
-                try:
-                    pressure_change = float(pressure_change_sensor.state)
-                except (ValueError, TypeError):
-                    pass
-
-            # Get dynamic weights (we don't need forecast_num, just weights)
-            zambretti_result = [zambretti_sensor.state if zambretti_sensor else "", 0, "A"]
-            negretti_result = [negretti_sensor.state if negretti_sensor else "", 0, "A"]
-
-            try:
-                (
-                    _,  # forecast_num (not needed)
-                    zambretti_weight,
-                    negretti_weight,
-                    _   # consensus (not needed)
-                ) = calculate_combined_forecast(
-                    zambretti_result=zambretti_result,
-                    negretti_result=negretti_result,
-                    current_pressure=current_pressure,
-                    pressure_change=pressure_change,
-                    source="RainProbabilitySensor"
-                )
-
-                _LOGGER.debug(
-                    f"RainProb: [ENHANCED] Dynamic weights - Zambretti={zambretti_weight:.2f}, "
-                    f"Negretti={negretti_weight:.2f} (pressure_change={pressure_change:.2f} hPa)"
-                )
-            except Exception as e:
-                # Fallback to balanced if combined_model fails
-                _LOGGER.debug(f"RainProb: Failed to get dynamic weights, using balanced: {e}")
-                zambretti_weight = 0.5
-                negretti_weight = 0.5
+            # Both models with equal weights (same as the Enhanced forecast)
+            zambretti_weight = 0.5
+            negretti_weight = 0.5
 
         _LOGGER.debug(
             f"RainProb: Model={forecast_model}, "

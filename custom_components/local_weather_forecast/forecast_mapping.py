@@ -114,6 +114,11 @@ ZAMBRETTI_LETTER_TO_CODE = {
 }
 
 
+def forecast_code_to_letter(code: int) -> str:
+    """Letter code (A-Z) of a forecast code (0-25); codes outside are clamped."""
+    return chr(ord("A") + max(0, min(25, int(code))))
+
+
 # ==============================================================================
 # INTERNAL CODE TO HA CONDITION MAPPING
 # ==============================================================================
@@ -193,27 +198,14 @@ def forecast_code_to_condition(
         else:
             condition = "rainy"   # Forecast OR no sensor: predicted precipitation
 
-    # Very unsettled, stormy (24-25)
-    elif code == 24:
-        # 24: Stormy, possibly improving (95% probability)
-        # LOGIC:
-        # - CURRENT state WITH rain sensor: Show cloudiness (sensor determines rain)
-        # - CURRENT state WITHOUT rain sensor: Show forecast icon (pouring)
-        # - FORECAST (1-24h): Always show predicted precipitation (pouring)
-        if is_current_state and has_rain_sensor:
-            condition = "cloudy"  # Current: dark clouds (sensor determines storm)
-        else:
-            condition = "pouring"  # Forecast OR no sensor: predicted heavy rain
+    # Stormy (24-25): gale and heavy rain from a deep low. A barometer cannot
+    # forecast thunderstorms (convection); lightning-rainy comes only from the
+    # convective risk check. Up to 3.1.30 code 25 was mapped to lightning-rainy.
     else:
-        # 25: Stormy, much rain (95% probability)
-        # LOGIC:
-        # - CURRENT state WITH rain sensor: Show cloudiness (sensor determines rain)
-        # - CURRENT state WITHOUT rain sensor: Show forecast icon (lightning-rainy)
-        # - FORECAST (1-24h): Always show predicted precipitation (lightning-rainy)
         if is_current_state and has_rain_sensor:
-            condition = "cloudy"  # Current: storm clouds (sensor determines thunderstorm)
+            condition = "cloudy"  # Current: the rain sensor decides
         else:
-            condition = "lightning-rainy"  # Forecast OR no sensor: predicted thunderstorm
+            condition = "pouring"
 
     # ✅ ENABLED: Automatic snow/mixed precipitation conversion FOR FORECASTS ONLY
     #

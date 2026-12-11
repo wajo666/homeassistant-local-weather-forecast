@@ -2,7 +2,7 @@
 
 Based on WMO (World Meteorological Organization) pressure trend analysis.
 Best for: Hours 1-3 (short-term nowcasting)
-Accuracy: 90% for 1-3h horizon
+Confidence values are relative weights, not measured accuracy
 
 Theory:
 - Rising pressure → improvement
@@ -17,11 +17,11 @@ WMO Pressure Trend Classifications:
 - Steady fall (-1 to -3 hPa/3h): Gradual deterioration
 - Rapid fall (<-3 hPa/3h): Storm approaching
 
-Version: 3.1.30
+Version: 3.1.31
 """
 
 import logging
-from typing import Optional
+import math
 
 from .const import PRESSURE_TREND_FALLING, PRESSURE_TREND_RISING
 
@@ -47,26 +47,22 @@ def calculate_wmo_simple_forecast(
     """
     # Start with current condition
     base_code = current_condition_code
-    
-    # Apply WMO trend adjustment
-    trend_adjustment = _calculate_wmo_trend_adjustment(pressure_change_3h)
-    
-    # Calculate forecast code with adjustment
-    forecast_code = _apply_trend_adjustment(base_code, trend_adjustment)
-    
-    # Get text from unified mapping
+    trend_class = _calculate_wmo_trend_adjustment(pressure_change_3h)
+    forecast_code = _apply_trend_adjustment(base_code, trend_class, hours_ahead)
+
     from .forecast_mapping import get_forecast_text
     forecast_text = get_forecast_text(forecast_num=forecast_code, lang_index=lang_index)
     
     # Generate letter code (A-Z mapping)
-    letter_code = chr(65 + min(forecast_code // 3, 7))
+    from .forecast_mapping import forecast_code_to_letter
+    letter_code = forecast_code_to_letter(forecast_code)
     
     # Confidence based on hours ahead and pressure change magnitude
     confidence = get_wmo_confidence(hours_ahead, abs(pressure_change_3h))
     
     _LOGGER.debug(
         f"🌡️ WMO Simple: h{hours_ahead}, ΔP={pressure_change_3h:+.1f} hPa/3h → "
-        f"trend={trend_adjustment:+d} → code={forecast_code} ({forecast_text}), "
+        f"trend_class={trend_class:+d} → code={forecast_code} ({forecast_text}), "
         f"confidence={confidence:.0%}"
     )
     
@@ -74,50 +70,50 @@ def calculate_wmo_simple_forecast(
 
 
 def _calculate_wmo_trend_adjustment(pressure_change_3h: float) -> int:
-    """Calculate condition adjustment based on WMO pressure trend.
-    
+    """Pressure tendency class (Met Office / WMO barometric tendency terms).
+
+    |Δp| over 3 h: < 1.6 hPa steady or slowly (0), 1.6-3.5 rising/falling (1),
+    3.6-6.0 quickly (2), > 6.0 very rapidly (3).
+
     Args:
         pressure_change_3h: Pressure change over 3 hours (hPa)
-        
+
     Returns:
-        Adjustment steps: negative = improvement, positive = deterioration
+        Signed class: negative = rising (improvement), positive = falling
+        (deterioration)
     """
-    if pressure_change_3h >= 3.0:
-        # Rapid rise: Strong improvement
-        return -3
-    elif pressure_change_3h >= PRESSURE_TREND_RISING:
-        # Steady rise: Moderate improvement
-        return -2
-    elif pressure_change_3h > PRESSURE_TREND_FALLING:
-        # Steady: No change
-        return 0
-    elif pressure_change_3h > -3.0:
-        # Steady fall: Moderate deterioration
-        return +2
+    magnitude = abs(pressure_change_3h)
+    if pressure_change_3h >= PRESSURE_TREND_RISING or pressure_change_3h <= PRESSURE_TREND_FALLING:
+        if magnitude > 6.0:
+            steps = 3
+        elif magnitude >= 3.6:
+            steps = 2
+        else:
+            steps = 1
     else:
-        # Rapid fall: Strong deterioration (storm approaching)
-        return +3
+        steps = 0
+    return -steps if pressure_change_3h > 0 else steps
 
 
-def _apply_trend_adjustment(base_code: int, adjustment: int) -> int:
-    """Apply trend adjustment to base condition code.
-    
-    Adjustments move through condition severity:
-    - Negative: improvement (rainy → cloudy → clear)
-    - Positive: deterioration (clear → cloudy → rainy)
-    
+def _apply_trend_adjustment(base_code: int, adjustment: int, hours_ahead: int = 3) -> int:
+    """Move the current condition code with the pressure tendency.
+
+    Weather changes gradually: the shift grows over the nowcast window and
+    reaches 2 codes per tendency class at 3 h (rising: -2/-4/-6, falling:
+    +2/+4/+6). Up to 3.1.30 any falling tendency moved the code 6-9 steps at
+    once (sunny turned into showers one hour ahead).
+
     Args:
         base_code: Current condition code (0-25)
-        adjustment: Trend adjustment (-3 to +3)
-        
+        adjustment: Signed tendency class (-3 to +3)
+        hours_ahead: Hours ahead (1-3; longer horizons use the full shift)
+
     Returns:
         Adjusted condition code (0-25, clamped)
     """
-    # Each step is ~3 codes (approximately one condition category)
-    adjusted = base_code + (adjustment * 3)
-    
-    # Clamp to valid range [0, 25]
-    return max(0, min(25, adjusted))
+    hours = max(0, min(3, hours_ahead))
+    shift = int(math.floor(adjustment * 2 * hours / 3 + 0.5))
+    return max(0, min(25, base_code + shift))
 
 
 def get_wmo_confidence(hours_ahead: int, pressure_change_magnitude: float) -> float:
