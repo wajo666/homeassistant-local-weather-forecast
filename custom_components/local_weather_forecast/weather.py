@@ -76,7 +76,9 @@ from .calculations import (
     get_convective_risk,
 )
 from .const import (
+    CONF_ANALOG_HISTORY_IMPORT,
     CONF_ELEVATION,
+    CONF_ENABLE_ANALOG,
     CONF_ENABLE_WEATHER_ENTITY,
     CONF_FORECAST_MODEL,
     CONF_HEMISPHERE,
@@ -91,7 +93,9 @@ from .const import (
     CONF_WIND_DIRECTION_SENSOR,
     CONF_WIND_GUST_SENSOR,
     CONF_WIND_SPEED_SENSOR,
+    DEFAULT_ANALOG_HISTORY_IMPORT,
     DEFAULT_ELEVATION,
+    DEFAULT_ENABLE_ANALOG,
     DEFAULT_ENABLE_WEATHER_ENTITY,
     DEFAULT_FORECAST_MODEL,
     DEFAULT_PRESSURE_TYPE,
@@ -143,6 +147,8 @@ from .sager import (
     sager_condition_from_pressure,
     sager_latitude,
 )
+from .analog import AnalogForecast, find_analogs
+from .station_log import HourRecord, StationLog
 from .verification import ForecastVerifier
 
 _LOGGER = logging.getLogger(__name__)
@@ -214,6 +220,8 @@ class LocalWeatherForecastWeather(WeatherEntity):
         )
         self._forecast_push_unsub = None  # Pending debounced forecast push
         self._verifier: ForecastVerifier | None = None  # Learns own forecast error
+        self._station_log: StationLog | None = None  # Hourly station log (analog input)
+        self._analog: AnalogForecast | None = None  # Analog forecast of the last hour
         # Hours (UTC ISO, hour start) in which the rain sensor measured precipitation
         self._wet_hours: set[str] = set()
         self._station_climate: tuple[float, float] | None = None  # (mean max, mean min)
@@ -316,6 +324,17 @@ class LocalWeatherForecastWeather(WeatherEntity):
         # the measured temperature, then the new forecast is recorded.
         self._verifier = ForecastVerifier(self.hass, self._entry.entry_id)
         await self._verifier.async_load()
+
+        # Analog forecast: hourly station log, filled once from the recorder
+        if self._analog_enabled():
+            self._station_log = StationLog(self.hass, self._entry.entry_id)
+            await self._station_log.async_load()
+            if not self._station_log.records() and self._get_config_default(
+                CONF_ANALOG_HISTORY_IMPORT, DEFAULT_ANALOG_HISTORY_IMPORT
+            ):
+                self._entry.async_create_background_task(
+                    self.hass, self._async_import_station_history(), "lwf_station_log_import"
+                )
         self.async_on_remove(
             async_track_time_change(
                 self.hass, self._async_hourly_verification, minute=2, second=0
@@ -1915,6 +1934,8 @@ class LocalWeatherForecastWeather(WeatherEntity):
 
         # Sager Weathercaster (status also when it does not vote)
         attrs.update(self._sager_state_attributes(self._forecast_model()))
+        # Analog forecast from the station log
+        attrs.update(self._analog_attributes())
 
         return attrs
 
@@ -2107,6 +2128,14 @@ class LocalWeatherForecastWeather(WeatherEntity):
 
         hourly_gen.sager_code = self._sager_vote(forecast_model)
 
+        if self._analog is not None:
+            hourly_gen.analog = self._analog
+            if self._verifier is not None:
+                w_rain, w_temp = self._verifier.analog_weights()
+                if not self._get_config(CONF_RAIN_RATE_SENSOR):
+                    w_rain = 0.0
+                hourly_gen.analog_weights = (w_rain, w_temp)
+
         if self._verifier is not None:
             verifier = self._verifier
             hourly_gen.temperature_correction = (
@@ -2141,6 +2170,17 @@ class LocalWeatherForecastWeather(WeatherEntity):
         except Exception as e:  # noqa: BLE001
             _LOGGER.error("Error generating advanced daily forecast: %s", e, exc_info=True)
             return None
+
+    def _generate_hourly_with_generator(self, hours: int = 24):
+        """Hourly forecast and the generator that made it (for verification)."""
+        try:
+            hourly_gen = self._create_hourly_generator()
+            if hourly_gen is None:
+                return None, None
+            return hourly_gen.generate(hours_count=hours, interval_hours=1), hourly_gen
+        except Exception as e:  # noqa: BLE001
+            _LOGGER.error("Error generating advanced hourly forecast: %s", e, exc_info=True)
+            return None, None
 
     def _generate_advanced_hourly_forecast(self, hours: int = 24) -> list[Forecast] | None:
         """Generate the hourly forecast."""
@@ -2179,6 +2219,97 @@ class LocalWeatherForecastWeather(WeatherEntity):
         if temperature is not None and temperature <= 2.0:
             return None
         return hour_start.isoformat() in self._wet_hours
+
+    # ------------------------------------------------------------------
+    # Analog forecast (station log)
+    # ------------------------------------------------------------------
+    def _get_config_default(self, key: str, default):
+        value = self._get_config(key)
+        return default if value is None else value
+
+    def _analog_enabled(self) -> bool:
+        return bool(self._get_config_default(CONF_ENABLE_ANALOG, DEFAULT_ENABLE_ANALOG))
+
+    def _station_hour_record(self, now: datetime) -> HourRecord | None:
+        """This hour's station record (None without pressure)."""
+        pressure = self.native_pressure
+        if pressure is None:
+            return None
+        hour0 = dt_util.as_utc(now).replace(minute=0, second=0, microsecond=0)
+        wet = self._hour_wet(hour0 - timedelta(hours=1))
+        bearing = self.wind_bearing
+        return HourRecord(
+            t=hour0.isoformat(),
+            p=round(float(pressure), 2),
+            dp3=self._read_float_state(
+                resolve_entity_id(self.hass, "sensor.local_forecast_pressurechange")
+            ),
+            temp=self.native_temperature,
+            rh=self.humidity,
+            wd=float(bearing) if isinstance(bearing, (int, float)) else None,
+            ws=self.native_wind_speed if self._get_config(CONF_WIND_SPEED_SENSOR) else None,
+            rain_mm=None if wet is None else (1.0 if wet else 0.0),
+            cloud=self.cloud_coverage,
+        )
+
+    async def _async_update_analog(self, now: datetime, measured: float | None) -> None:
+        """Log this hour, verify the analog, and look up the new analogs."""
+        log = self._station_log
+        if log is None:
+            return
+        rec = self._station_hour_record(now)
+        if rec is None:
+            self._analog = None
+            return
+        log.record(rec)
+        if self._verifier is not None:
+            if measured is not None:
+                self._verifier.verify_analog(measured, now)
+            previous = dt_util.as_utc(now).replace(minute=0, second=0, microsecond=0) - timedelta(hours=1)
+            self._verifier.verify_analog_rain(previous, self._hour_wet(previous))
+        self._analog = await self.hass.async_add_executor_job(find_analogs, log.records(), rec)
+
+    async def _async_import_station_history(self) -> None:
+        """Fill the empty station log from the recorder's long-term statistics."""
+        log = self._station_log
+        if log is None:
+            return
+        elevation = self._get_config(CONF_ELEVATION)
+        if elevation is None:
+            elevation = self.hass.config.elevation if self.hass.config.elevation else DEFAULT_ELEVATION
+        sensors = {
+            "pressure": self._get_config(CONF_PRESSURE_SENSOR),
+            "temperature": self._get_config(CONF_TEMPERATURE_SENSOR),
+            "humidity": self._get_config(CONF_HUMIDITY_SENSOR),
+            "wind_speed": self._get_config(CONF_WIND_SPEED_SENSOR),
+            "rain_rate": self._get_config(CONF_RAIN_RATE_SENSOR),
+        }
+        n = await log.async_import_statistics(
+            self.hass,
+            sensors,
+            pressure_type=self._get_config(CONF_PRESSURE_TYPE) or DEFAULT_PRESSURE_TYPE,
+            elevation=float(elevation),
+        )
+        _LOGGER.info("Station log: %d hours imported from recorder statistics (%d days)", n, log.days())
+
+    def _analog_attributes(self) -> dict[str, Any]:
+        log = self._station_log
+        if log is None or not self._analog_enabled():
+            return {"analog_status": "disabled"}
+        attrs: dict[str, Any] = {
+            "analog_status": "ok" if self._analog is not None else "collecting",
+            "analog_days": log.days(),
+        }
+        w_rain = w_temp = 0.0
+        if self._verifier is not None:
+            w_rain, w_temp = self._verifier.analog_weights()
+            if not self._get_config(CONF_RAIN_RATE_SENSOR):
+                w_rain = 0.0
+            summary = self._verifier.analog_summary()
+            attrs["analog_verification_samples"] = summary["temperature_samples"]
+        attrs["analog_rain_weight"] = w_rain
+        attrs["analog_temperature_weight"] = w_temp
+        return attrs
 
     def _learn_from_station(self, now: datetime) -> None:
         """Hourly learning from the station's own sensors (rain, pressure)."""
@@ -2220,16 +2351,20 @@ class LocalWeatherForecastWeather(WeatherEntity):
         await self._async_refresh_station_climate()
         if self._verifier is None:
             return
-        self._learn_from_station(dt_util.utcnow())
+        now = dt_util.utcnow()
+        self._learn_from_station(now)
         model = self._forecast_model()
         measured = self.native_temperature
         if measured is not None:
             n = self._verifier.verify(model, measured)
             if n:
                 _LOGGER.debug("Forecast verification: %s predictions checked (T=%.1f °C)", n, measured)
-        forecasts = self._generate_advanced_hourly_forecast(24)
+        await self._async_update_analog(now, measured)
+        forecasts, hourly_gen = self._generate_hourly_with_generator(24)
         if forecasts:
             self._verifier.record(model, forecasts)
+            if hourly_gen is not None and hourly_gen.analog_pairs:
+                self._verifier.record_analog(hourly_gen.analog_pairs)
 
     async def _async_refresh_station_climate(self) -> None:
         """Mean daily max/min of the station's last 14 days (recorder statistics).

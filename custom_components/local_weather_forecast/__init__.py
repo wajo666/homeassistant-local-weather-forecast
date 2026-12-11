@@ -20,7 +20,7 @@ PLATFORMS: list[Platform] = [Platform.SENSOR, Platform.WEATHER]
 # the forecast is rebuilt)
 RELOAD_KEYS = (
     "elevation", "pressure_type", "hemisphere", "forecast_model", "language",
-    "enable_weather_entity", "enable_sager",
+    "enable_weather_entity", "enable_sager", "enable_analog",
 )
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:

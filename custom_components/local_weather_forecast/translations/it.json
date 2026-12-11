@@ -57,7 +57,9 @@
           "forecast_model": "Modello di previsione",
           "language": "Lingua delle previsioni",
           "enable_weather_entity": "Abilita entità meteo",
-          "enable_sager": "Sager Weathercaster"
+          "enable_sager": "Sager Weathercaster",
+          "enable_analog": "Previsione per analogia dalla storia di questa stazione",
+          "analog_history_import": "Importa fino a 365 giorni di statistiche del recorder al primo avvio"
         },
         "data_description": {
           "pressure_sensor": "Sensore di pressione barometrica (obbligatorio). Supporta hPa, mbar, inHg, mmHg - conversione automatica.",
@@ -69,7 +71,9 @@
           "forecast_model": "Scegli algoritmo di previsione: Enhanced (combina entrambi, consigliato), Zambretti (classico, ottimizzato per pressione crescente/calante), o Negretti-Zambra (metodo regolo calcolatore, conservativo). Sager Weathercaster usa direzione del vento e pressione (richiede un sensore di direzione del vento).",
           "language": "Seleziona la lingua per il testo delle previsioni. Sostituisce la lingua di sistema di Home Assistant.",
           "enable_weather_entity": "Crea un'entità meteo utilizzabile nelle schede meteo e nelle automazioni",
-          "enable_sager": "Terzo modello di previsione in Enhanced: usa la direzione del vento e la sua variazione in 6 h. Richiede un sensore di direzione del vento, altrimenti non viene usato."
+          "enable_sager": "Terzo modello di previsione in Enhanced: usa la direzione del vento e la sua variazione in 6 h. Richiede un sensore di direzione del vento, altrimenti non viene usato.",
+          "enable_analog": "Tiene un registro orario delle misure di questa stazione e cerca le ore passate più simili della stessa stagione. Ciò che le ha seguite viene miscelato nelle prossime 24 ore, ma solo dopo aver mostrato errori minori della previsione attuale in questa stazione.",
+          "analog_history_import": "Riempie una volta il registro vuoto dalle statistiche a lungo termine di Home Assistant (sensori con state class), così la previsione per analogia non deve aspettare settimane. La direzione del vento non viene importata."
         }
       }
     },

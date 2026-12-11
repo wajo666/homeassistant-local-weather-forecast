@@ -57,7 +57,9 @@
           "forecast_model": "Vorhersagemodell",
           "language": "Vorhersagesprache",
           "enable_weather_entity": "Wetter-Entität aktivieren",
-          "enable_sager": "Sager Weathercaster"
+          "enable_sager": "Sager Weathercaster",
+          "enable_analog": "Analogprognose aus der Geschichte dieser Station",
+          "analog_history_import": "Beim ersten Start bis zu 365 Tage Recorder-Statistiken importieren"
         },
         "data_description": {
           "pressure_sensor": "Barometrischer Drucksensor (erforderlich). Unterstützt hPa, mbar, inHg, mmHg - automatisch konvertiert.",
@@ -69,7 +71,9 @@
           "forecast_model": "Wählen Sie Vorhersagealgorithmus: Enhanced (kombiniert beide, empfohlen), Zambretti (klassisch, optimiert für steigenden/fallenden Druck), oder Negretti-Zambra (Rechenschiebermethode, konservativ). Sager Weathercaster nutzt Windrichtung und Luftdruck (benötigt einen Windrichtungssensor).",
           "language": "Wählen Sie die Sprache für den Vorhersagetext. Überschreibt die Home Assistant Systemsprache.",
           "enable_weather_entity": "Erstellen Sie eine Wetter-Entität für Wetterkarten und Automatisierungen",
-          "enable_sager": "Drittes Vorhersagemodell in Enhanced: nutzt die Windrichtung und ihre Änderung über 6 h. Benötigt einen Windrichtungssensor, sonst wird es nicht verwendet."
+          "enable_sager": "Drittes Vorhersagemodell in Enhanced: nutzt die Windrichtung und ihre Änderung über 6 h. Benötigt einen Windrichtungssensor, sonst wird es nicht verwendet.",
+          "enable_analog": "Führt ein stündliches Protokoll der Messwerte dieser Station und sucht die ähnlichsten vergangenen Stunden derselben Jahreszeit. Was danach folgte, wird in die nächsten 24 Stunden eingemischt, aber erst wenn es an dieser Station kleinere Fehler als die aktuelle Prognose gezeigt hat.",
+          "analog_history_import": "Füllt das leere Protokoll einmalig aus den Langzeitstatistiken von Home Assistant (Sensoren mit State Class), damit die Analogprognose nicht wochenlang auf Daten warten muss. Die Windrichtung wird nicht importiert."
         }
       }
     },

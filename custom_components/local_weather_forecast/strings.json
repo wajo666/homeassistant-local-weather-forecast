@@ -57,7 +57,9 @@
           "forecast_model": "Forecast Model",
           "language": "Forecast Language",
           "enable_weather_entity": "Enable Weather Entity",
-          "enable_sager": "Sager Weathercaster"
+          "enable_sager": "Sager Weathercaster",
+          "enable_analog": "Analog forecast from this station's history",
+          "analog_history_import": "Import up to 365 days of recorder statistics on first start"
         },
         "data_description": {
           "pressure_sensor": "Barometric pressure sensor (required). Supports hPa, mbar, inHg, mmHg - automatically converted.",
@@ -69,7 +71,9 @@
           "forecast_model": "Choose forecast algorithm: Enhanced (combines both, recommended), Zambretti (classic, optimized for rising/falling pressure), or Negretti-Zambra (slide rule method, conservative). Sager Weathercaster uses wind direction and pressure (needs a wind direction sensor).",
           "language": "Select the language for forecast text output. Overrides the Home Assistant system language.",
           "enable_weather_entity": "Create a weather entity that can be used in weather cards and automations",
-          "enable_sager": "Third forecast model in Enhanced: uses wind direction and its change over 6 h. Needs a wind direction sensor, otherwise it is not used."
+          "enable_sager": "Third forecast model in Enhanced: uses wind direction and its change over 6 h. Needs a wind direction sensor, otherwise it is not used.",
+          "enable_analog": "Keeps an hourly log of this station's measurements and looks up the most similar past hours of the same season. What followed them is blended into the next 24 hours, but only after it has shown smaller errors than the current forecast at this station.",
+          "analog_history_import": "Fills the empty log once from Home Assistant's long-term statistics (sensors with a state class), so the analog forecast does not have to wait weeks for history. Wind direction is not imported."
         }
       }
     },

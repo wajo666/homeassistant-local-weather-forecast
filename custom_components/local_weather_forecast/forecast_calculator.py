@@ -558,6 +558,13 @@ class HourlyForecastGenerator:
         # Sager Weathercaster code 0-25 of the current reading (None = no
         # Sager vote); it votes in the Enhanced ensemble for the next 24 h
         self.sager_code: int | None = None
+        # Analog forecast (analog.AnalogForecast) and its weights (rain,
+        # temperature) in the next 24 h; 0 until it proved smaller errors
+        self.analog = None
+        self.analog_weights: tuple[float, float] = (0.0, 0.0)
+        # (target, lead, model temp, analog temp, model rain %, analog rain %)
+        # of the last generate(), for verification of the analog
+        self.analog_pairs: list[tuple] = []
 
     @property
     def current_dewpoint(self) -> float | None:
@@ -591,8 +598,57 @@ class HourlyForecastGenerator:
         forecasts = self._generate_raw(hours_count, interval_hours)
         correction = getattr(self, "temperature_correction", None)
         rain_correction = getattr(self, "rain_probability_correction", None)
-        if not (correction or rain_correction) or not forecasts:
-            return forecasts
+        if forecasts and (correction or rain_correction):
+            self._apply_corrections(forecasts, correction, rain_correction)
+        self.analog_pairs = []
+        if forecasts and getattr(self, "analog", None) is not None:
+            self._apply_analog(forecasts)
+        return forecasts
+
+    def _apply_analog(self, forecasts: list) -> None:
+        """Blend the analog forecast into the next 24 h by its proven weights.
+
+        T = (1-w)·T_model + w·(T_now + analog change); rain chance likewise.
+        Every pair is kept in analog_pairs, also with weight 0, so the analog
+        is verified before it is ever used.
+        """
+        from .analog import interpolate_lead
+
+        analog = self.analog
+        w_rain, w_temp = getattr(self, "analog_weights", (0.0, 0.0))
+        now_temp = getattr(self.temperature_model, "current_temp", None)
+        hour0 = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+        for f in forecasts:
+            try:
+                target = datetime.fromisoformat(f["datetime"])
+                lead = round((target - hour0).total_seconds() / 3600)
+            except (KeyError, TypeError, ValueError):
+                continue
+            if not 1 <= lead <= 24:
+                continue
+            model_t = f.get("temperature")
+            delta = interpolate_lead(analog.temp_delta, lead)
+            analog_t = round(now_temp + delta, 2) if (now_temp is not None and delta is not None) else None
+            model_p = f.get("precipitation_probability")
+            analog_p = (analog.rain_prob or {}).get(lead)
+            self.analog_pairs.append((target.isoformat(), lead, model_t, analog_t, model_p, analog_p))
+
+            if w_temp and model_t is not None and analog_t is not None:
+                blended = round((1 - w_temp) * model_t + w_temp * analog_t, 1)
+                shift = blended - model_t
+                f.setdefault("raw_temperature", model_t)
+                f["temperature"] = blended
+                if "native_temperature" in f:
+                    f["native_temperature"] = blended
+                for key in ("apparent_temperature", "native_apparent_temp"):
+                    if f.get(key) is not None:
+                        f[key] = round(f[key] + shift, 1)
+            if w_rain and model_p is not None and analog_p is not None:
+                f.setdefault("raw_precipitation_probability", model_p)
+                f["precipitation_probability"] = int(round((1 - w_rain) * model_p + w_rain * analog_p))
+
+    def _apply_corrections(self, forecasts: list, correction, rain_correction) -> None:
+        """Learned temperature correction and calibrated rain chance."""
         hour0 = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
         for f in forecasts:
             try:
@@ -624,7 +680,6 @@ class HourlyForecastGenerator:
             for key in ("apparent_temperature", "native_apparent_temp"):
                 if f.get(key) is not None:
                     f[key] = round(f[key] + corr, 1)
-        return forecasts
 
     def _hemisphere(self) -> str:
         """Station hemisphere ("north"/"south"), from the temperature model inputs."""

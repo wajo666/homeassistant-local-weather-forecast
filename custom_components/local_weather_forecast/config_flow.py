@@ -15,6 +15,8 @@ from homeassistant.helpers import selector
 from .const import (
     CONF_ELEVATION,
     CONF_ENABLE_SAGER,
+    CONF_ENABLE_ANALOG,
+    CONF_ANALOG_HISTORY_IMPORT,
     CONF_ENABLE_WEATHER_ENTITY,
     CONF_FORECAST_MODEL,
     CONF_HEMISPHERE,
@@ -30,6 +32,8 @@ from .const import (
     CONF_WIND_SPEED_SENSOR,
     DEFAULT_ELEVATION,
     DEFAULT_ENABLE_SAGER,
+    DEFAULT_ENABLE_ANALOG,
+    DEFAULT_ANALOG_HISTORY_IMPORT,
     DEFAULT_ENABLE_WEATHER_ENTITY,
     DEFAULT_FORECAST_MODEL,
     DEFAULT_HEMISPHERE,
@@ -769,6 +773,15 @@ class LocalWeatherForecastOptionsFlow(config_entries.OptionsFlow):
                 vol.Optional(
                     CONF_ENABLE_SAGER,
                     default=current_config.get(CONF_ENABLE_SAGER, DEFAULT_ENABLE_SAGER),
+                ): selector.BooleanSelector(),
+                # Analog forecast from this station's own hourly log
+                vol.Optional(
+                    CONF_ENABLE_ANALOG,
+                    default=current_config.get(CONF_ENABLE_ANALOG, DEFAULT_ENABLE_ANALOG),
+                ): selector.BooleanSelector(),
+                vol.Optional(
+                    CONF_ANALOG_HISTORY_IMPORT,
+                    default=current_config.get(CONF_ANALOG_HISTORY_IMPORT, DEFAULT_ANALOG_HISTORY_IMPORT),
                 ): selector.BooleanSelector(),
             }
         )

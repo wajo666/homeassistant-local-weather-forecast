@@ -57,7 +57,9 @@
           "forecast_model": "Model predpovede",
           "language": "Jazyk predpovede",
           "enable_weather_entity": "Povoliť weather entitu",
-          "enable_sager": "Sager Weathercaster"
+          "enable_sager": "Sager Weathercaster",
+          "enable_analog": "Analógová predpoveď z histórie tejto stanice",
+          "analog_history_import": "Pri prvom štarte načítať až 365 dní štatistík z recordera"
         },
         "data_description": {
           "pressure_sensor": "Barometrický tlakový senzor (povinný). Podporuje hPa, mbar, inHg, mmHg - automaticky konvertované.",
@@ -69,7 +71,9 @@
           "forecast_model": "Vyberte algoritmus predpovede: Enhanced (kombinuje oba, odporúčané), Zambretti (klasický, optimalizovaný pre stúpajúci/klesajúci tlak), alebo Negretti-Zambra (metóda posuvného pravítka, konzervatívny). Sager Weathercaster používa smer vetra a tlak (potrebuje senzor smeru vetra).",
           "language": "Vyberte jazyk pre text predpovede. Prepíše systémový jazyk Home Assistant.",
           "enable_weather_entity": "Vytvorte weather entitu ktorú možno použiť v kartách počasia a automatizáciách",
-          "enable_sager": "Tretí predpovedný model v Enhanced: používa smer vetra a jeho zmenu za 6 h. Potrebuje senzor smeru vetra, inak sa nepoužije."
+          "enable_sager": "Tretí predpovedný model v Enhanced: používa smer vetra a jeho zmenu za 6 h. Potrebuje senzor smeru vetra, inak sa nepoužije.",
+          "enable_analog": "Vedie hodinový záznam meraní tejto stanice a hľadá najpodobnejšie minulé hodiny z rovnakého obdobia roka. Čo po nich nasledovalo, sa primieša do nasledujúcich 24 hodín, ale až keď na tejto stanici preukáže menšiu chybu ako súčasná predpoveď.",
+          "analog_history_import": "Prázdny záznam sa raz naplní z dlhodobých štatistík Home Assistant (senzory so state class), aby analógová predpoveď nemusela týždne čakať na históriu. Smer vetra sa nenačítava."
         }
       }
     },

@@ -60,6 +60,12 @@ PRESSURE_MIN_SAMPLES = 20
 PRESSURE_SHRINK = 20
 PRESSURE_MAX_N = 500
 
+# Analog forecast: verified pairs (analog vs. current calculation, same hours)
+ANALOG_MIN_SAMPLES = 100  # before the analog may change the forecast
+ANALOG_WEIGHT = 0.5       # share of the analog when it has the smaller error
+ANALOG_MAX_N = 2000       # older samples fade out (sums halved)
+ANALOG_MAX_LEAD = 24
+
 
 def lead_bucket(lead_hours: int) -> str | None:
     """Return the bucket key for a lead time, or None if out of range."""
@@ -354,6 +360,129 @@ class ForecastVerifier:
             factor = max(0.0, min(1.2, stat["xy"] / stat["xx"]))
             result[lead] = (factor, stat["n"] / (stat["n"] + PRESSURE_SHRINK))
         return result
+
+    # ------------------------------------------------------------- analog
+    def _analog(self) -> dict[str, Any]:
+        a = self._station().setdefault("analog", {})
+        a.setdefault("pending", {})
+        a.setdefault("last_record", None)
+        a.setdefault("temp", {"n": 0.0, "err_analog": 0.0, "err_model": 0.0})
+        a.setdefault("rain", {"n": 0.0, "brier_analog": 0.0, "brier_model": 0.0})
+        return a
+
+    def record_analog(self, pairs: list, now: datetime | None = None) -> bool:
+        """Store analog and model predictions for later hours (once per hour).
+
+        pairs: (target ISO hour, lead, model temp, analog temp,
+        model rain %, analog rain %); None where a value is missing.
+        """
+        now = now or dt_util.utcnow()
+        hour0 = dt_util.as_utc(now).replace(minute=0, second=0, microsecond=0).isoformat()
+        a = self._analog()
+        if a["last_record"] == hour0:
+            return False
+        for target, lead, model_t, analog_t, model_p, analog_p in pairs:
+            if not 1 <= int(lead) <= ANALOG_MAX_LEAD:
+                continue
+            a["pending"].setdefault(target, []).append([int(lead), model_t, analog_t, model_p, analog_p])
+        a["last_record"] = hour0
+        self._save()
+        return True
+
+    def learn_analog_temp(self, analog_temp: float, model_temp: float, actual: float) -> None:
+        stat = self._analog()["temp"]
+        stat["n"] += 1
+        stat["err_analog"] += abs(actual - analog_temp)
+        stat["err_model"] += abs(actual - model_temp)
+        if stat["n"] > ANALOG_MAX_N:
+            for k in ("n", "err_analog", "err_model"):
+                stat[k] /= 2
+
+    def learn_analog_rain(self, analog_prob: float, model_prob: float, rained: bool) -> None:
+        stat = self._analog()["rain"]
+        outcome = 1.0 if rained else 0.0
+        stat["n"] += 1
+        stat["brier_analog"] += (analog_prob / 100 - outcome) ** 2
+        stat["brier_model"] += (model_prob / 100 - outcome) ** 2
+        if stat["n"] > ANALOG_MAX_N:
+            for k in ("n", "brier_analog", "brier_model"):
+                stat[k] /= 2
+
+    def verify_analog(self, measured_temp: float, now: datetime | None = None) -> int:
+        """Compare analog and model temperatures for this hour with the measurement."""
+        now = dt_util.as_utc(now or dt_util.utcnow())
+        pending = self._analog()["pending"]
+        verified = 0
+        for key in list(pending):
+            try:
+                age = now - datetime.fromisoformat(key)
+            except ValueError:
+                pending.pop(key, None)
+                continue
+            if age < timedelta(0):
+                continue
+            if age > PENDING_MAX_AGE:
+                pending.pop(key, None)
+                continue
+            if age > timedelta(minutes=30):
+                continue  # temperature no longer representative; rain still open
+            for entry in pending[key]:
+                model_t, analog_t = entry[1], entry[2]
+                if model_t is None or analog_t is None or len(entry) > 5:
+                    continue
+                self.learn_analog_temp(float(analog_t), float(model_t), float(measured_temp))
+                entry.append("t")  # temperature verified
+                verified += 1
+        if verified:
+            self._save()
+        return verified
+
+    def verify_analog_rain(self, hour_start: datetime, rained: bool | None) -> int:
+        """Verify the analog and model rain chances made for the hour starting at hour_start."""
+        key = dt_util.as_utc(hour_start).replace(minute=0, second=0, microsecond=0).isoformat()
+        entries = self._analog()["pending"].pop(key, [])
+        if rained is None:
+            if entries:
+                self._save()
+            return 0
+        verified = 0
+        for entry in entries:
+            model_p, analog_p = entry[3], entry[4]
+            if model_p is None or analog_p is None:
+                continue
+            self.learn_analog_rain(float(analog_p), float(model_p), rained)
+            verified += 1
+        if entries:
+            self._save()
+        return verified
+
+    def analog_weights(self) -> tuple[float, float]:
+        """(rain weight, temperature weight) of the analog in the forecast."""
+        a = self._analog()
+        rain, temp = a["rain"], a["temp"]
+        w_rain = ANALOG_WEIGHT if (
+            rain["n"] >= ANALOG_MIN_SAMPLES and rain["brier_analog"] < rain["brier_model"]
+        ) else 0.0
+        w_temp = ANALOG_WEIGHT if (
+            temp["n"] >= ANALOG_MIN_SAMPLES and temp["err_analog"] < temp["err_model"]
+        ) else 0.0
+        return w_rain, w_temp
+
+    def analog_summary(self) -> dict[str, Any]:
+        a = self._analog()
+        temp, rain = a["temp"], a["rain"]
+
+        def _mean(total: float, n: float) -> float | None:
+            return round(total / n, 3) if n else None
+
+        return {
+            "temperature_samples": round(temp["n"]),
+            "temperature_mae_analog": _mean(temp["err_analog"], temp["n"]),
+            "temperature_mae_model": _mean(temp["err_model"], temp["n"]),
+            "rain_samples": round(rain["n"]),
+            "rain_brier_analog": _mean(rain["brier_analog"], rain["n"]),
+            "rain_brier_model": _mean(rain["brier_model"], rain["n"]),
+        }
 
     def summary(self, model: str) -> dict[str, Any]:
         """Sample-weighted accuracy summary for attributes."""
