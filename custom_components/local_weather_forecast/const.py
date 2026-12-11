@@ -160,11 +160,12 @@ FOG_HUMIDITY_MIST: Final = 85.0  # % - Mist threshold
 FOG_WIND_CALM: Final = 1.0  # m/s - Very calm (fog forms easily)
 FOG_WIND_LIGHT: Final = 3.0  # m/s - Light wind (fog dissipates)
 
-# Precipitation type thresholds
-PRECIP_SNOW_TEMP_MAX: Final = -1.0  # °C - Maximum temp for pure snow
-PRECIP_MIXED_TEMP_MIN: Final = -1.0  # °C - Minimum temp for mixed precip
-PRECIP_MIXED_TEMP_MAX: Final = 4.0  # °C - Maximum temp for mixed precip
-PRECIP_MIXED_HUMIDITY: Final = 85.0  # % - Humidity threshold for mixed precip
+# Precipitation type thresholds (wet-bulb temperature Tw)
+# Surface rain/snow partitioning follows Tw, not air temperature: falling snow is
+# cooled by evaporation in dry air and melts in humid air. 50 % snow at Tw ~1 °C
+# (Ding et al. 2014, J. Hydrol. 513; Sims & Liu 2015, J. Hydrometeor. 16).
+PRECIP_SNOW_WETBULB_MAX: Final = 0.5  # °C - Tw at or below: snow
+PRECIP_RAIN_WETBULB_MIN: Final = 1.5  # °C - Tw at or above: rain; between: mixed (sleet)
 PRECIP_POURING_THRESHOLD: Final = 7.5  # mm/h - Heavy rain threshold
 
 # Barometric constants

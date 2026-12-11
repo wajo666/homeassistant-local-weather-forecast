@@ -28,6 +28,8 @@ from .const import (
     FOG_LEVEL_DENSE,
     FOG_LEVEL_FOG,
     FOG_LEVEL_LIGHT,
+    PRECIP_RAIN_WETBULB_MIN,
+    PRECIP_SNOW_WETBULB_MAX,
     FOG_LEVEL_MIST,
     FOG_WIND_CALM,
     FOG_WIND_LIGHT,
@@ -91,11 +93,8 @@ def calculate_wet_bulb_temperature(
     - Stull, R. (2011): "Wet-Bulb Temperature from Relative Humidity and Air Temperature"
     - Accuracy: ±0.3°C for typical meteorological conditions
     
-    PRECIPITATION TYPE THRESHOLDS:
-    - Wet-bulb < -2°C: Snow (frozen)
-    - Wet-bulb -2°C to +2°C: Mixed (transition)
-    - Wet-bulb > +2°C: Rain (liquid)
-    
+    Precipitation type thresholds: see get_precipitation_type_from_wet_bulb.
+
     Args:
         temperature: Air temperature in °C
         humidity: Relative humidity in %
@@ -131,39 +130,59 @@ def calculate_wet_bulb_temperature(
         return None
 
 
-def get_precipitation_type_from_wet_bulb(
-    wet_bulb_temp: float,
-    air_temp: float
-) -> str:
+def get_precipitation_type_from_wet_bulb(wet_bulb_temp: float) -> str:
     """
-    Determine precipitation type using WMO wet-bulb temperature thresholds.
-    
-    WMO STANDARD (Task 2.1):
-    More accurate than simple air temperature thresholds.
-    Accounts for humidity effects on melting/freezing.
-    
-    Args:
-        wet_bulb_temp: Wet-bulb temperature in °C
-        air_temp: Air temperature in °C
-    
+    Precipitation type at the surface from the wet-bulb temperature.
+
+    Falling snow is cooled by evaporation in dry air and melts in humid air, so
+    the surface rain/snow boundary follows Tw, not the air temperature. Snow
+    makes up half of the precipitation at Tw ~1 °C (Ding et al. 2014,
+    J. Hydrol. 513; Sims & Liu 2015, J. Hydrometeor. 16).
+
+    - Tw <= 0.5 °C: snow
+    - 0.5 < Tw < 1.5 °C: mixed (sleet)
+    - Tw >= 1.5 °C: rain
+
     Returns:
         str: 'snow', 'mixed', or 'rain'
     """
-    if wet_bulb_temp < -2.0:
-        # Below -2°C wet-bulb: Always frozen
+    if wet_bulb_temp <= PRECIP_SNOW_WETBULB_MAX:
         return 'snow'
-    elif wet_bulb_temp > 2.0:
-        # Above +2°C wet-bulb: Always liquid
+    if wet_bulb_temp >= PRECIP_RAIN_WETBULB_MIN:
         return 'rain'
-    else:
-        # -2°C to +2°C wet-bulb: Transition zone
-        # Use air temperature as secondary factor
-        if air_temp < 0:
-            return 'snow'  # Cold air favors snow
-        elif air_temp > 3:
-            return 'rain'  # Warm air favors rain
-        else:
-            return 'mixed'  # True transition conditions
+    return 'mixed'
+
+
+def classify_precipitation_type(
+    temperature: Optional[float],
+    humidity: Optional[float],
+) -> Optional[str]:
+    """
+    Precipitation type ('snow', 'mixed', 'rain') from air temperature and humidity.
+
+    The single rule for the current condition, the pressure fallback and the
+    forecasts. Without a valid humidity the air is taken as saturated
+    (Tw = T), as it is in most precipitation; Tw never exceeds T.
+
+    Returns:
+        'snow', 'mixed', 'rain', or None without a temperature
+    """
+    if temperature is None:
+        return None
+
+    wet_bulb = None
+    if humidity is not None and 0 < humidity <= 100:
+        wet_bulb = calculate_wet_bulb_temperature(temperature, humidity)
+    if wet_bulb is None:
+        wet_bulb = temperature
+    wet_bulb = min(wet_bulb, temperature)
+
+    precip_type = get_precipitation_type_from_wet_bulb(wet_bulb)
+    _LOGGER.debug(
+        f"PrecipType: T={temperature:.1f}°C, RH={humidity if humidity is not None else 'n/a'}%, "
+        f"Tw={wet_bulb:.1f}°C → {precip_type}"
+    )
+    return precip_type
 
 
 def calculate_future_humidity(

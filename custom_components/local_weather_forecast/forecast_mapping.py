@@ -33,6 +33,8 @@ from __future__ import annotations
 import logging
 from typing import Callable
 
+from .calculations import classify_precipitation_type
+
 _LOGGER = logging.getLogger(__name__)
 
 
@@ -121,7 +123,8 @@ def forecast_code_to_condition(
     is_night: bool = False,
     temperature: float | None = None,
     is_current_state: bool = False,
-    has_rain_sensor: bool = False
+    has_rain_sensor: bool = False,
+    humidity: float | None = None
 ) -> str:
     """Map internal forecast code to Home Assistant weather condition.
 
@@ -131,6 +134,8 @@ def forecast_code_to_condition(
         code: Internal forecast code (0-25)
         is_night: Whether it's nighttime (for sunny → clear-night conversion)
         temperature: Temperature in °C (for rain → snow conversion)
+        humidity: Relative humidity in % (wet-bulb for rain → snow conversion;
+                  None = saturated)
         is_current_state: True if this is for CURRENT state (0h), False for future forecast
         has_rain_sensor: True if rain sensor is available and active
                         - If True + is_current_state: Show cloudiness only (sensor determines rain)
@@ -217,14 +222,16 @@ def forecast_code_to_condition(
     # - For FUTURE forecast (1-24h): Apply snow conversion based on temperature
     #
     # This allows:
-    # - Hourly forecasts to show "snowy" when T ≤ 2°C
+    # - Hourly forecasts to show snow / sleet by wet-bulb temperature
+    #   (classify_precipitation_type: Tw <= 0.5 °C snow, 0.5-1.5 °C mixed)
     # - Current state to remain "cloudy" (rain sensor determines actual precipitation)
     if temperature is not None and not is_current_state:
         if condition in ("rainy", "pouring", "lightning-rainy"):
-            if 2.0 < temperature <= 4.0:
+            precip_type = classify_precipitation_type(temperature, humidity)
+            if precip_type == "mixed":
                 condition = "snowy-rainy"
                 _LOGGER.debug(f"Snow conversion: rainy → snowy-rainy (T={temperature:.1f}°C)")
-            elif temperature <= 2.0:
+            elif precip_type == "snow":
                 condition = "snowy"
                 _LOGGER.debug(f"Snow conversion: rainy → snowy (T={temperature:.1f}°C)")
 
@@ -407,7 +414,8 @@ def map_forecast_to_condition(
     temperature: float | None = None,
     source: str = "Unknown",
     is_current_state: bool = False,
-    has_rain_sensor: bool = False
+    has_rain_sensor: bool = False,
+    humidity: float | None = None
 ) -> str:
     """Universal forecast mapping: ANY input → HA condition.
 
@@ -426,6 +434,7 @@ def map_forecast_to_condition(
         forecast_letter: Zambretti letter (A-Z)
         is_night_func: Callable returning True if nighttime
         temperature: Temperature in °C (for snow conversion)
+        humidity: Relative humidity in % (for snow conversion; None = saturated)
         source: Source name for logging
         is_current_state: True if this is for CURRENT state (0h), False for future forecast
         has_rain_sensor: True if rain sensor is available and active
@@ -455,7 +464,9 @@ def map_forecast_to_condition(
     is_night = is_night_func() if is_night_func else False
 
     # Step 3: Map code → condition
-    condition = forecast_code_to_condition(code, is_night, temperature, is_current_state, has_rain_sensor)
+    condition = forecast_code_to_condition(
+        code, is_night, temperature, is_current_state, has_rain_sensor, humidity
+    )
 
     _LOGGER.debug(
         f"🎯 UNIFIED[{source}]: text='{forecast_text}', num={forecast_num}, "

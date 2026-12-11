@@ -56,6 +56,7 @@ from homeassistant.helpers.event import (
 from homeassistant.util import dt as dt_util
 
 from .calculations import (
+    classify_precipitation_type,
     calculate_apparent_temperature,
     calculate_dewpoint,
     calculate_sea_level_pressure,
@@ -116,11 +117,7 @@ from .const import (
     HAIL_TEMP_MAX,
     HAIL_TEMP_MIN,
     LIGHTNING_PRESSURE_MAX,
-    PRECIP_MIXED_HUMIDITY,
-    PRECIP_MIXED_TEMP_MAX,
-    PRECIP_MIXED_TEMP_MIN,
     PRECIP_POURING_THRESHOLD,
-    PRECIP_SNOW_TEMP_MAX,
     PRESSURE_BOMB_CYCLONE_CHANGE,
     PRESSURE_EXTREME_HIGH_THRESHOLD,
     PRESSURE_HURRICANE_THRESHOLD,
@@ -949,83 +946,33 @@ class LocalWeatherForecastWeather(WeatherEntity):
                                 self._fog_level(temp, dewpoint, humidity, wind_speed) in FOG_LEVELS_FOG
                             )
 
-                        # Precipitation type: <-1°C snow, -1 to 4°C mixed, >4°C rain
+                        # Precipitation type by wet-bulb temperature (classify_precipitation_type):
+                        # Tw <= 0.5 °C snow, 0.5-1.5 °C mixed, >= 1.5 °C rain
 
                         if temp is not None:
-                            # Get humidity for wet bulb approximation
-                            current_humidity = humidity if humidity is not None else 70.0
+                            precip_type = classify_precipitation_type(temp, humidity)
 
-                            if temp < PRECIP_SNOW_TEMP_MAX:
-                                # SNOW - Cold enough that all precipitation is frozen
-                                # Below -1°C, humidity doesn't matter - too cold for melting
-                                if fog_also_present and dewpoint is not None and humidity is not None:
+                            if precip_type in ("snow", "mixed"):
+                                condition = (
+                                    ATTR_CONDITION_SNOWY if precip_type == "snow"
+                                    else ATTR_CONDITION_SNOWY_RAINY
+                                )
+                                if fog_also_present:
                                     _LOGGER.debug(
-                                        f"Weather: ⚠️ SNOWY + FOG detected simultaneously! "
-                                        f"temp={temp:.1f}°C (frozen precipitation), "
-                                        f"dewpoint_spread={dewpoint_spread:.1f}°C, humidity={humidity:.1f}%, wind={wind_speed:.1f} m/s. "
-                                        f"Showing SNOWY (precipitation priority), fog_detected=True in attributes."
+                                        f"Weather: ⚠️ {condition.upper()} + FOG detected simultaneously! "
+                                        f"temp={temp:.1f}°C, humidity={humidity:.1f}%, "
+                                        f"dewpoint_spread={dewpoint_spread:.1f}°C, wind={wind_speed:.1f} m/s. "
+                                        f"Showing {condition} (precipitation priority), fog_detected=True in attributes."
                                     )
                                 else:
                                     _LOGGER.debug(
-                                        f"Weather: SNOW detected - "
-                                        f"temp={temp:.1f}°C < -1°C (pure frozen precipitation)"
+                                        f"Weather: {precip_type.upper()} precipitation detected - "
+                                        f"temp={temp:.1f}°C, humidity={humidity if humidity is not None else 'n/a'}%"
                                     )
-                                return ATTR_CONDITION_SNOWY
-
-                            elif PRECIP_MIXED_TEMP_MIN <= temp <= PRECIP_MIXED_TEMP_MAX:
-                                # TRANSITION ZONE - Mixed precipitation possible
-                                # Depends on humidity (wet bulb approximation)
-
-                                # Scientific criteria for mixed precipitation:
-                                # 1. Temperature in transition zone (-1°C to +4°C)
-                                # 2. High humidity (>85%) increases melting → mixed
-                                # 3. Low temperature + low humidity → still snow
-                                # 4. High temperature + any humidity → starting to be rain
-
-                                if temp <= 1 and current_humidity < PRECIP_MIXED_HUMIDITY:
-                                    # Cold + dry → SNOW
-                                    # Snowflakes don't melt in dry air even near 0°C
-                                    _LOGGER.debug(
-                                        f"Weather: SNOW detected - "
-                                        f"temp={temp:.1f}°C, humidity={current_humidity:.0f}% "
-                                        f"(cold + dry = frozen precipitation)"
-                                    )
-                                    return ATTR_CONDITION_SNOWY
-
-                                elif temp >= 3 and current_humidity > PRECIP_MIXED_HUMIDITY:
-                                    # Warm + humid → RAIN
-                                    # Snow melts completely in humid warm air
-                                    _LOGGER.debug(
-                                        f"Weather: RAIN detected - "
-                                        f"temp={temp:.1f}°C, humidity={current_humidity:.0f}% "
-                                        f"(warm + humid = liquid precipitation)"
-                                    )
-                                    # Continue to rain logic below
-                                    pass  # Will be handled by rain logic
-
-                                else:
-                                    # MIXED (SNOWY-RAINY) - Transition conditions
-                                    # Temperature and humidity in range where both can occur
-                                    if fog_also_present and dewpoint is not None and humidity is not None:
-                                        _LOGGER.debug(
-                                            f"Weather: ⚠️ MIXED PRECIPITATION + FOG detected simultaneously! "
-                                            f"temp={temp:.1f}°C, humidity={current_humidity:.0f}% (transition zone), "
-                                            f"dewpoint_spread={dewpoint_spread:.1f}°C, wind={wind_speed:.1f} m/s. "
-                                            f"Showing SNOWY-RAINY (mixed precipitation), fog_detected=True in attributes."
-                                        )
-                                    else:
-                                        _LOGGER.debug(
-                                            f"Weather: MIXED precipitation (snow + rain) detected - "
-                                            f"temp={temp:.1f}°C, humidity={current_humidity:.0f}% "
-                                            f"(transition zone - both snow and rain possible)"
-                                        )
-                                    return ATTR_CONDITION_SNOWY_RAINY
+                                return condition
 
                             # If we reach here, precipitation is liquid (RAIN or POURING):
-                            # - temp > 4°C (outside transition zone), OR
-                            # - temp 3-4°C + humidity > 85% (warm + humid in transition zone)
-                            # Note: Other transition zone cases already returned SNOW (temp ≤1°C, dry)
-                            #       or MIXED (temp 1-3°C or temp 3-4°C with humidity ≤85%)
+                            # wet-bulb >= 1.5 °C
 
                             # ✅ NEW v3.1.10: Check for LIGHTNING-RAINY and HAIL before returning rain/pouring
                             # Uses pressure-gated logic (Groenemeijer & van Delden 2007, ESSL ESWD):
@@ -1315,6 +1262,8 @@ class LocalWeatherForecastWeather(WeatherEntity):
         if pressure is not None:
             # Get temperature for rain/snow determination (used in high-altitude snow logic) - from cache
             temperature = _cache['temp']
+            # Precipitation type by wet-bulb (same rule as the rain-sensor path)
+            precip_type = classify_precipitation_type(temperature, humidity)
 
 
             # WMO pressure thresholds: <970 intense low, 970-990 deep low, 990-1010 low,
@@ -1335,26 +1284,26 @@ class LocalWeatherForecastWeather(WeatherEntity):
                 else:
                     # No rain sensor → predict precipitation type based on temperature
                     if temperature is not None:
-                        if temperature < -1:
+                        if precip_type == "snow":
                             # Cold → SNOWY
                             current_condition_from_pressure = ATTR_CONDITION_SNOWY
                             _LOGGER.debug(
                                 f"Weather: PRESSURE → snowy "
-                                f"(pressure={pressure:.1f} hPa < 970, temp={temperature:.1f}°C < -1°C, WMO: Intense Low → snow, no rain sensor)"
+                                f"(pressure={pressure:.1f} hPa < 970, temp={temperature:.1f}°C, wet-bulb snow, WMO: Intense Low → snow, no rain sensor)"
                             )
-                        elif -1 <= temperature <= 4:
+                        elif precip_type == "mixed":
                             # Transition zone → MIXED
                             current_condition_from_pressure = ATTR_CONDITION_SNOWY_RAINY
                             _LOGGER.debug(
                                 f"Weather: PRESSURE → snowy-rainy "
-                                f"(pressure={pressure:.1f} hPa < 970, temp={temperature:.1f}°C in transition zone, WMO: Intense Low → mixed, no rain sensor)"
+                                f"(pressure={pressure:.1f} hPa < 970, temp={temperature:.1f}°C, wet-bulb mixed, WMO: Intense Low → mixed, no rain sensor)"
                             )
                         else:
                             # Warm → LIGHTNING-RAINY
                             current_condition_from_pressure = ATTR_CONDITION_LIGHTNING_RAINY
                             _LOGGER.debug(
                                 f"Weather: PRESSURE → lightning-rainy "
-                                f"(pressure={pressure:.1f} hPa < 970, temp={temperature:.1f}°C > 4°C, WMO: Intense Low → severe storms, no rain sensor)"
+                                f"(pressure={pressure:.1f} hPa < 970, temp={temperature:.1f}°C, wet-bulb rain, WMO: Intense Low → severe storms, no rain sensor)"
                             )
                     else:
                         # Temperature unknown → default to rain
@@ -1379,26 +1328,26 @@ class LocalWeatherForecastWeather(WeatherEntity):
                     # No rain sensor → WMO Deep Low = HEAVY precipitation
                     # Check temperature to determine type
                     if temperature is not None:
-                        if temperature < -1:
+                        if precip_type == "snow":
                             # Cold → SNOWY
                             current_condition_from_pressure = ATTR_CONDITION_SNOWY
                             _LOGGER.debug(
                                 f"Weather: PRESSURE → snowy "
-                                f"(pressure={pressure:.1f} hPa 970-990, temp={temperature:.1f}°C < -1°C, WMO: Deep Low → heavy snow, no rain sensor)"
+                                f"(pressure={pressure:.1f} hPa 970-990, temp={temperature:.1f}°C, wet-bulb snow, WMO: Deep Low → heavy snow, no rain sensor)"
                             )
-                        elif -1 <= temperature <= 4:
+                        elif precip_type == "mixed":
                             # Transition zone → MIXED
                             current_condition_from_pressure = ATTR_CONDITION_SNOWY_RAINY
                             _LOGGER.debug(
                                 f"Weather: PRESSURE → snowy-rainy "
-                                f"(pressure={pressure:.1f} hPa 970-990, temp={temperature:.1f}°C in transition zone, WMO: Deep Low → heavy mixed, no rain sensor)"
+                                f"(pressure={pressure:.1f} hPa 970-990, temp={temperature:.1f}°C, wet-bulb mixed, WMO: Deep Low → heavy mixed, no rain sensor)"
                             )
                         else:
                             # Warm → POURING
                             current_condition_from_pressure = ATTR_CONDITION_POURING
                             _LOGGER.debug(
                                 f"Weather: PRESSURE → pouring "
-                                f"(pressure={pressure:.1f} hPa 970-990, temp={temperature:.1f}°C > 4°C, WMO: Deep Low → heavy precipitation, no rain sensor)"
+                                f"(pressure={pressure:.1f} hPa 970-990, temp={temperature:.1f}°C, wet-bulb rain, WMO: Deep Low → heavy precipitation, no rain sensor)"
                             )
                     else:
                         # Temperature unknown → default to rain
@@ -1425,26 +1374,26 @@ class LocalWeatherForecastWeather(WeatherEntity):
                         # 990-1000 hPa → precipitation likely
                         # Check temperature to determine type
                         if temperature is not None:
-                            if temperature < -1:
+                            if precip_type == "snow":
                                 # Cold → SNOWY
                                 current_condition_from_pressure = ATTR_CONDITION_SNOWY
                                 _LOGGER.debug(
                                     f"Weather: PRESSURE → snowy "
-                                    f"(pressure={pressure:.1f} hPa 990-1000, temp={temperature:.1f}°C < -1°C, WMO: Low → snow likely, no rain sensor)"
+                                    f"(pressure={pressure:.1f} hPa 990-1000, temp={temperature:.1f}°C, wet-bulb snow, WMO: Low → snow likely, no rain sensor)"
                                 )
-                            elif -1 <= temperature <= 4:
+                            elif precip_type == "mixed":
                                 # Transition zone → MIXED
                                 current_condition_from_pressure = ATTR_CONDITION_SNOWY_RAINY
                                 _LOGGER.debug(
                                     f"Weather: PRESSURE → snowy-rainy "
-                                    f"(pressure={pressure:.1f} hPa 990-1000, temp={temperature:.1f}°C in transition zone, WMO: Low → mixed likely, no rain sensor)"
+                                    f"(pressure={pressure:.1f} hPa 990-1000, temp={temperature:.1f}°C, wet-bulb mixed, WMO: Low → mixed likely, no rain sensor)"
                                 )
                             else:
                                 # Warm → RAINY
                                 current_condition_from_pressure = ATTR_CONDITION_RAINY
                                 _LOGGER.debug(
                                     f"Weather: PRESSURE → rainy "
-                                    f"(pressure={pressure:.1f} hPa 990-1000, temp={temperature:.1f}°C > 4°C, WMO: Low → rain likely, no rain sensor)"
+                                    f"(pressure={pressure:.1f} hPa 990-1000, temp={temperature:.1f}°C, wet-bulb rain, WMO: Low → rain likely, no rain sensor)"
                                 )
                         else:
                             # Temperature unknown → default to rain

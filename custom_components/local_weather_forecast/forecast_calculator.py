@@ -27,6 +27,7 @@ from .const import (
 )
 from .zambretti import calculate_zambretti_forecast
 from .forecast_mapping import map_forecast_to_condition, ZAMBRETTI_LETTER_TO_CODE
+from .calculations import classify_precipitation_type
 
 
 class Forecast(TypedDict, total=False):
@@ -864,26 +865,11 @@ class HourlyForecastGenerator:
             #       Rain sensor is used ONLY for current weather (weather entity state)
             # For all forecasts, is_current_state should be False to show predicted precipitation
             is_current_state = False
-            
-            # Normal forecast mapping for ALL hours (including hour 0)
-            condition = map_forecast_to_condition(
-                forecast_letter=forecast_letter,
-                forecast_num=forecast_num,
-                is_night_func=lambda: is_night,
-                temperature=future_temp,
-                source=f"HourlyForecast_{self.forecast_model}",
-                is_current_state=is_current_state
-            )
-
-            _LOGGER.debug(
-                f"Final condition for {future_time.strftime('%H:%M')}: "
-                f"model={self.forecast_model}, letter={forecast_letter}, "
-                f"code={forecast_num}, is_current={is_current_state} → {condition}"
-            )
 
             # ═══════════════════════════════════════════════════════════════
             # HUMIDITY PREDICTION FOR DERIVED PARAMETERS
-            # Calculate future humidity for dewpoint and apparent temperature
+            # Calculate future humidity for dewpoint, apparent temperature and
+            # the precipitation type (wet-bulb) of the condition below
             # NO condition adjustments - trust the barometric models!
             # ═══════════════════════════════════════════════════════════════
             humidity = None  # Default if no humidity data available
@@ -914,6 +900,23 @@ class HourlyForecastGenerator:
                             f"{current_humidity:.1f}% → {predicted_humidity:.1f}% "
                             f"(T: {current_temp:.1f}°C → {future_temp:.1f}°C, ΔP={pressure_change:+.1f}hPa)"
                         )
+
+            # Normal forecast mapping for ALL hours (including hour 0)
+            condition = map_forecast_to_condition(
+                forecast_letter=forecast_letter,
+                forecast_num=forecast_num,
+                is_night_func=lambda: is_night,
+                temperature=future_temp,
+                source=f"HourlyForecast_{self.forecast_model}",
+                is_current_state=is_current_state,
+                humidity=humidity,
+            )
+
+            _LOGGER.debug(
+                f"Final condition for {future_time.strftime('%H:%M')}: "
+                f"model={self.forecast_model}, letter={forecast_letter}, "
+                f"code={forecast_num}, is_current={is_current_state} → {condition}"
+            )
 
             # Calculate rain probability from selected model (Zambretti/Negretti/Enhanced)
             # NOTE: Rain override is NOT applied to forecasts - only to current weather display
@@ -1185,19 +1188,11 @@ class HourlyForecastGenerator:
                     break
             if not forecast_letter:
                 forecast_letter = "A"
-            
-            condition = map_forecast_to_condition(
-                forecast_letter=forecast_letter,
-                forecast_num=condition_code,
-                is_night_func=lambda: is_night,
-                temperature=temperature,
-                source=f"Enhanced_orchestration",
-                is_current_state=is_current_state
-            )
-            
+
             # ═══════════════════════════════════════════════════════════════
             # HUMIDITY PREDICTION FOR DERIVED PARAMETERS
-            # Calculate future humidity for dewpoint and apparent temperature
+            # Calculate future humidity for dewpoint, apparent temperature and
+            # the precipitation type (wet-bulb) of the condition below
             # NO condition adjustments - trust the orchestrated models!
             # ═══════════════════════════════════════════════════════════════
             humidity = None
@@ -1228,7 +1223,17 @@ class HourlyForecastGenerator:
                             f"{current_humidity:.1f}% → {predicted_humidity:.1f}% "
                             f"(T: {current_temp:.1f}°C → {temperature:.1f}°C, ΔP={pressure_change:+.1f}hPa)"
                         )
-            
+
+            condition = map_forecast_to_condition(
+                forecast_letter=forecast_letter,
+                forecast_num=condition_code,
+                is_night_func=lambda: is_night,
+                temperature=temperature,
+                source=f"Enhanced_orchestration",
+                is_current_state=is_current_state,
+                humidity=humidity,
+            )
+
             # Calculate rain probability
             rain_prob = rain_calc.calculate(
                 current_pressure=self.pressure_model.current_pressure,
@@ -1662,16 +1667,25 @@ class DailyForecastGenerator:
                     daily_temp_min, daily_temp_max = daily_temp_max, daily_temp_min
 
             # SNOW CONVERSION for daily forecasts
-            # Convert rainy/pouring to snowy when daily average temperature is at or below freezing
-            # Use average of high and low for decision
+            # Precipitation type by wet-bulb (classify_precipitation_type) from the
+            # average of high and low and the day's mean predicted humidity
             daily_avg_temp = (daily_temp_max + daily_temp_min) / 2.0
-            if daily_avg_temp <= 2.0 and daily_condition in ("rainy", "pouring"):
-                _LOGGER.debug(
-                    f"Daily forecast snow conversion: {daily_condition} → snowy "
-                    f"(avg_temp={daily_avg_temp:.1f}°C ≤ 2°C, high={daily_temp_max:.1f}, low={daily_temp_min:.1f}, "
-                    f"day={day_time.strftime('%Y-%m-%d')})"
-                )
-                daily_condition = "snowy"
+            day_humidities = [
+                f["humidity"] for f in day_hours if f.get("humidity") is not None
+            ]
+            daily_humidity = (
+                sum(day_humidities) / len(day_humidities) if day_humidities else None
+            )
+            if daily_condition in ("rainy", "pouring"):
+                precip_type = classify_precipitation_type(daily_avg_temp, daily_humidity)
+                new_condition = {"snow": "snowy", "mixed": "snowy-rainy"}.get(precip_type)
+                if new_condition:
+                    _LOGGER.debug(
+                        f"Daily forecast snow conversion: {daily_condition} → {new_condition} "
+                        f"(avg_temp={daily_avg_temp:.1f}°C, RH={daily_humidity}, high={daily_temp_max:.1f}, "
+                        f"low={daily_temp_min:.1f}, day={day_time.strftime('%Y-%m-%d')})"
+                    )
+                    daily_condition = new_condition
 
             # Create daily forecast
             forecast: Forecast = {

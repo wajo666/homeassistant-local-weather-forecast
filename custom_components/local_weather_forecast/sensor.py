@@ -67,6 +67,7 @@ from .forecast_data import PRESSURE_SYSTEMS, CONDITIONS
 from .zambretti import calculate_zambretti_forecast
 from .negretti_zambra import calculate_negretti_zambra_forecast
 from .calculations import (
+    classify_precipitation_type,
     calculate_dewpoint,
     calculate_sea_level_pressure,
     get_atmosphere_stability,
@@ -2814,68 +2815,18 @@ class LocalForecastRainProbabilitySensor(LocalWeatherForecastEntity):
                 except (ValueError, TypeError):
                     pass
 
-        # Get snow risk from enhanced sensor for consistent snow detection
-        snow_risk = None
-        enhanced_sensor = self.hass.states.get(resolve_entity_id(self.hass, "sensor.local_forecast_enhanced"))
-        if enhanced_sensor and enhanced_sensor.state not in ("unknown", "unavailable", None):
-            try:
-                enhanced_attrs = enhanced_sensor.attributes or {}
-                snow_risk = enhanced_attrs.get("snow_risk", None)
-            except (AttributeError, KeyError, TypeError):
-                pass
-
-        # Determine icon based on temperature and probability
-        # This prevents showing snow icon when conditions are just "cold" but not "snowy"
-        # Example: -5°C, 75% humidity, spread 3.8°C, snow_risk=low → RAIN icon (not snow)
-
-        if temperature is not None and temperature <= 2.0:
-            # Cold enough for snow - check snow risk
-            if snow_risk in ("high", "Vysoké riziko snehu") and probability >= 40:
-                # High snow risk + moderate probability → SNOW
-                self._attr_icon = "mdi:weather-snowy"
-                precipitation_type = "snow"
-                _LOGGER.debug(
-                    f"RainProb: Icon set to SNOW (high risk) - temp={temperature:.1f}°C, "
-                    f"probability={probability}%, snow_risk={snow_risk}"
-                )
-            elif snow_risk in ("medium", "Stredné riziko snehu") and probability >= 50:
-                # Medium snow risk + higher probability → SNOW
-                self._attr_icon = "mdi:weather-snowy"
-                precipitation_type = "snow"
-                _LOGGER.debug(
-                    f"RainProb: Icon set to SNOW (medium risk) - temp={temperature:.1f}°C, "
-                    f"probability={probability}%, snow_risk={snow_risk}"
-                )
-            elif probability >= 60 and humidity is not None and humidity > 70:
-                # Very high probability + cold + humid → likely SNOW even without high snow_risk
-                self._attr_icon = "mdi:weather-snowy"
-                precipitation_type = "snow"
-                _LOGGER.debug(
-                    f"RainProb: Icon set to SNOW (high prob + humid) - temp={temperature:.1f}°C, "
-                    f"probability={probability}%, humidity={humidity}%"
-                )
-            else:
-                # Cold but low snow risk or low probability → RAIN (frozen rain sensor scenario)
-                self._attr_icon = "mdi:weather-rainy"
-                precipitation_type = "rain"
-                _LOGGER.debug(
-                    f"RainProb: Icon set to RAIN (cold but low snow risk) - temp={temperature:.1f}°C, "
-                    f"probability={probability}%, snow_risk={snow_risk}"
-                )
-        elif temperature is not None and 2.0 < temperature <= 4.0 and probability >= 50:
-            # Marginal snow temperature + high probability → mixed precipitation
-            self._attr_icon = "mdi:weather-snowy-rainy"
-            precipitation_type = "mixed"
-            _LOGGER.debug(
-                f"RainProb: Icon set to MIXED (temp={temperature:.1f}°C, probability={probability}%)"
-            )
-        else:
-            # Warm temperature or no temperature data → RAIN
-            self._attr_icon = "mdi:weather-rainy"
-            precipitation_type = "rain"
-            _LOGGER.debug(
-                f"RainProb: Icon set to RAIN (temp={temperature if temperature is not None else 'unknown'}°C, probability={probability}%)"
-            )
+        # Precipitation type by wet-bulb temperature, the same rule as the weather
+        # entity (classify_precipitation_type: Tw <= 0.5 °C snow, 0.5-1.5 °C mixed)
+        precipitation_type = classify_precipitation_type(temperature, humidity) or "rain"
+        self._attr_icon = {
+            "snow": "mdi:weather-snowy",
+            "mixed": "mdi:weather-snowy-rainy",
+        }.get(precipitation_type, "mdi:weather-rainy")
+        _LOGGER.debug(
+            f"RainProb: precipitation type {precipitation_type} - "
+            f"temp={temperature if temperature is not None else 'unknown'}°C, "
+            f"humidity={humidity if humidity is not None else 'unknown'}%, probability={probability}%"
+        )
 
         self._state = round(probability)
         _LOGGER.debug(f"RainProb: Setting state to: {round(probability)}%")

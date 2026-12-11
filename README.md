@@ -216,12 +216,12 @@ The integration uses a **6-phase intelligent decision system** to determine curr
 
 **Priority 1: Rain Sensor** 🌧️
 - Active precipitation detected → Immediate classification
-- Temp < -1°C → `snowy`
-- Temp -1 to 4°C (transition):
-  - Cold+Dry (≤1°C, RH<85%) → `snowy`
-  - Warm+Humid (≥3°C, RH>85%) → `rainy`
-  - Otherwise → `snowy-rainy`
-- Temp > 4°C (liquid precipitation):
+- Precipitation type from the wet-bulb temperature Tw (temperature + humidity; without humidity Tw = T):
+  - Tw ≤ 0.5°C → `snowy` (dry air keeps flakes frozen even at a few °C above zero)
+  - Tw 0.5–1.5°C → `snowy-rainy`
+  - Tw ≥ 1.5°C → liquid precipitation (e.g. 2.8°C at RH 96% is rain, Tw ≈ 2.4°C)
+- The same rule sets snow/sleet in the pressure fallback, the hourly and daily forecasts and the rain probability icon
+- Liquid precipitation:
   - P < 980 hPa + hail conditions → `hail`
   - P < 980 hPa → `lightning-rainy`
   - P 980–1015 hPa + hail conditions → `hail`
@@ -339,12 +339,11 @@ PHASE 6: Wind Check
 Result: SUNNY ☀️ (from solar radiation)
 ```
 
-**Example 2: Afternoon - Light rain, temp 3°C, RH 88%**
+**Example 2: Afternoon - Light precipitation, temp 1.5°C, RH 97%**
 ```
 PHASE 1: Hard Overrides
 ✅ Rain sensor: 2.5 mm/h detected
-✅ Temp 3°C (transition zone -1 to 4°C)
-✅ RH 88% (moderate) → Mixed precipitation
+✅ Temp 1.5°C, RH 97% → wet-bulb 1.1°C (0.5–1.5°C) → Mixed precipitation
 
 Result: SNOWY-RAINY 🌨️ (Priority 1, ends evaluation)
 (All other phases skipped - rain sensor is definitive!)
@@ -641,9 +640,9 @@ logger:
 - `⚠️ EXCEPTIONAL WEATHER: Extreme high pressure` - Priority 0 (extreme high)
 - `⚠️ EXCEPTIONAL WEATHER: Bomb cyclone` - Priority 0 (rapid change)
 - `🧊 HAIL RISK: Severe thunderstorm` - Priority 0 (hail conditions)
-- `Weather: SNOW detected` - Priority 1 (rain sensor + cold)
-- `Weather: RAIN detected` - Priority 1 (rain sensor + warm)
-- `Weather: MIXED precipitation` - Priority 1 (transition zone)
+- `Weather: SNOW precipitation detected` - Priority 1 (rain sensor + wet-bulb ≤ 0.5°C)
+- `Weather: MIXED precipitation detected` - Priority 1 (rain sensor + wet-bulb 0.5–1.5°C)
+- `PrecipType: T=…, RH=…, Tw=… → snow/mixed/rain` - precipitation type decision
 - `Weather: FOG (CRITICAL)` - Priority 2 (critical fog)
 - `Weather: FOG (LIKELY)` - Priority 2 (likely fog)
 
