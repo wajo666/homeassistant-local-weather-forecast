@@ -15,6 +15,14 @@ _LOGGER = logging.getLogger(__name__)
 PLATFORMS: list[Platform] = [Platform.SENSOR, Platform.WEATHER]
 
 
+
+# Options whose change needs a reload (entities are added or removed, or
+# the forecast is rebuilt)
+RELOAD_KEYS = (
+    "elevation", "pressure_type", "hemisphere", "forecast_model", "language",
+    "enable_weather_entity", "enable_sager",
+)
+
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up Local Weather Forecast from a config entry."""
     _LOGGER.debug("Setting up Local Weather Forecast integration")
@@ -113,7 +121,7 @@ async def async_reload_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
             break
 
     # Check if critical settings changed
-    critical_keys = ["elevation", "pressure_type", "hemisphere", "forecast_model", "language", "enable_weather_entity"]
+    critical_keys = RELOAD_KEYS
     critical_changed = False
     for key in critical_keys:
         if old_data.get(key) != new_data.get(key):

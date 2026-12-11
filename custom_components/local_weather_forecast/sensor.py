@@ -203,6 +203,11 @@ async def async_setup_entry(
     ]
     if sager_detail_enabled({**config_entry.data, **config_entry.options}):
         entities.append(LocalForecastSagerDetailSensor(hass, config_entry))
+    else:
+        # Sager switched off: drop its detail sensor from the entity registry
+        registry = er.async_get(hass)
+        if entity_id := registry.async_get_entity_id("sensor", DOMAIN, "local_forecast_sager_detail"):
+            registry.async_remove(entity_id)
 
     async_add_entities(entities, False)
 
@@ -245,14 +250,15 @@ class _SagerSkyMixin:
                     raining = float(rain_state.state) > 0
                 except (TypeError, ValueError):
                     raining = False
+        if p0 is None:
+            p0 = get_sager_tracker(self.hass, self.config_entry.entry_id).latest_pressure
+        pressure_condition = sager_condition_from_pressure(p0)
         if weather_state is not None and weather_state.state not in ("unknown", "unavailable"):
             cloud = weather_state.attributes.get("cloud_coverage")
             condition, condition_source = weather_state.state, "condition"
         else:
             cloud = None
-            if p0 is None:
-                p0 = get_sager_tracker(self.hass, self.config_entry.entry_id).latest_pressure
-            condition, condition_source = sager_condition_from_pressure(p0), "pressure"
+            condition, condition_source = pressure_condition, "pressure"
         latitude = self._sager_latitude()
         return entry_sager_forecast(
             self.hass,
@@ -264,6 +270,7 @@ class _SagerSkyMixin:
             raining=raining,
             condition=condition,
             condition_source=condition_source,
+            fallback_condition=pressure_condition,
         )
 
 
@@ -603,7 +610,7 @@ class LocalForecastMainSensor(LocalWeatherForecastEntity):
         # Schedule initial update after HA has finished starting up
         async def _initial_update(_hass):
             wind_dir_id = self.config_entry.data.get(CONF_WIND_DIRECTION_SENSOR)
-            if wind_dir_id:
+            if wind_dir_id and sager_detail_enabled(self.config_entry.data):
                 await get_sager_tracker(self.hass, self.config_entry.entry_id).async_bootstrap(
                     self.hass,
                     resolve_entity_id(self.hass, "sensor.local_forecast_pressure"),
@@ -624,6 +631,13 @@ class LocalForecastMainSensor(LocalWeatherForecastEntity):
         config = self.config_entry.data
         wind_dir_id = config.get(CONF_WIND_DIRECTION_SENSOR)
         if not wind_dir_id or not p0:
+            return
+        # Only a live pressure reading: p0 may come from history or the
+        # 1013.25 default while the sensor is down, which would fake a change
+        p_state = self.hass.states.get(config.get(CONF_PRESSURE_SENSOR) or "")
+        try:
+            float(p_state.state)
+        except (AttributeError, TypeError, ValueError):
             return
         bearing = await self._get_sensor_value(wind_dir_id, default=None, use_history=False)
         speed = None

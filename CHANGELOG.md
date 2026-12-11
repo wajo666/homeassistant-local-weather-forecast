@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - **Sager Weathercaster** — third forecast model, from the wind direction and its 6-hour change, sea-level pressure and its 6-hour change, and the sky (rain sensor, measured cloud cover, weather entity condition or a rough sky from pressure). Needs a wind direction sensor; without one nothing changes. Pressure and wind history is taken from the Recorder after a restart, so Sager starts as soon as 5 hours of readings exist
-- **Sager in Enhanced** — Sager votes as a third model next to Zambretti and Negretti & Zambra for hours 4–24 (mean of the three codes, equal weights). Hours 0–3 (observed condition and nowcast) and hours after 24 are unchanged
+- **Sager in Enhanced** — Sager votes as a third model next to Zambretti and Negretti & Zambra for hours 4–24 of the hourly forecast and in the `sensor.local_forecast_enhanced` forecast (mean of the three codes, equal weights). Hours 0–3 (observed condition and nowcast) and hours after 24 are unchanged
 - **Forecast model `sager`** — selectable in Configure: Sager's forecast for the next 24 hours, the Zambretti + Negretti mean while Sager has none and after 24 hours. Rejected without a wind direction sensor (`sager_needs_wind_direction`)
 - **Option `enable_sager`** (Configure, default on) to switch Sager off
 - **`sensor.local_forecast_sager_detail`** — Sager text with `letter`, `code`, `wind_forecast`, `status`, `sky_source`

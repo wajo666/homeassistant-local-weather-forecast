@@ -179,8 +179,9 @@ class TestSagerFeed:
         from custom_components.local_weather_forecast.sensor import LocalForecastMainSensor
 
         s = LocalForecastMainSensor.__new__(LocalForecastMainSensor)
-        s.hass = SimpleNamespace(data={})
-        s.config_entry = SimpleNamespace(entry_id="e1", data=data)
+        live = {"sensor.p": SimpleNamespace(state="1011.0", attributes={})}
+        s.hass = SimpleNamespace(data={}, states=SimpleNamespace(get=live.get))
+        s.config_entry = SimpleNamespace(entry_id="e1", data={"pressure_sensor": "sensor.p", **data})
         values = {"sensor.wd": 200.0, "sensor.ws": 4.0}
         s._get_sensor_value = AsyncMock(side_effect=lambda sid, default=None, **kw: values.get(sid, default))
         return s
@@ -632,3 +633,137 @@ class TestSagerModelCurrentState:
         assert ensemble_sager_vote("enhanced", 16) == 16
         assert ensemble_sager_vote("sager", 16) is None
         assert ensemble_sager_vote("zambretti", 16) is None
+
+
+# ---------------------------------------------------------------------------
+# Final review fixes
+# ---------------------------------------------------------------------------
+
+
+def _hist(recorder_states):
+    """Patch the recorder so bootstrap reads `recorder_states` {entity: [(value, hours_ago)]}."""
+    def fake_history(hass, start, end, entity_id):
+        return {
+            entity_id: [
+                SimpleNamespace(state=str(v), last_updated=NOW - timedelta(hours=h))
+                for v, h in recorder_states.get(entity_id, [])
+            ]
+        }
+
+    recorder = SimpleNamespace(async_add_executor_job=AsyncMock(side_effect=lambda f, *a: f(*a)))
+    return (
+        patch("custom_components.local_weather_forecast.sager.get_instance", return_value=recorder),
+        patch("custom_components.local_weather_forecast.sager.history.state_changes_during_period",
+              side_effect=fake_history),
+    )
+
+
+class TestReviewFixes:
+    def test_dense_feed_reaches_ok(self):
+        """C1: a station updating every 30 s must not collapse to one sample."""
+        t = SagerTracker()
+        steps = 6 * 120
+        for i in range(steps + 1):
+            t.add(NOW - timedelta(hours=6) + timedelta(seconds=30 * i), 1012.0 - i / steps, 180.0, 5.0)
+        assert t.predict(NOW, LAT, 2)[1] == "ok"
+        assert len(t._samples) >= 60
+
+    async def test_bootstrap_dense_history(self):
+        """C1 via bootstrap: pressure entity changing every minute."""
+        states = {
+            "sensor.p": [(round(1015 - i * 0.01, 2), i / 60) for i in range(400, -1, -1)],
+            "sensor.wd": [(200, 6.5)],
+        }
+        p1, p2 = _hist(states)
+        t = SagerTracker()
+        with p1, p2:
+            await t.async_bootstrap(object(), "sensor.p", "sensor.wd", NOW)
+        assert t.predict(NOW, LAT, 2)[1] == "ok"
+
+    async def test_bootstrap_flat_pressure(self):
+        """I1: pressure unchanged for hours (only the start-time state is old)."""
+        states = {
+            "sensor.p": [(1021.3, 7.0), (1021.2, 0.5)],
+            "sensor.wd": [(200, 7.0)],
+        }
+        p1, p2 = _hist(states)
+        t = SagerTracker()
+        with p1, p2:
+            await t.async_bootstrap(object(), "sensor.p", "sensor.wd", NOW)
+        result, status = t.predict(NOW, LAT, 2)
+        assert status == "ok"
+
+    async def test_bootstrap_drops_unavailable_bearing(self):
+        """M3: a vane that went unavailable gives no bearing for that time."""
+        states = {
+            "sensor.p": [(1012.0, 7.0)],
+            "sensor.wd": [(200, 7.0), ("unavailable", 6.5)],
+        }
+        p1, p2 = _hist(states)
+        t = SagerTracker()
+        with p1, p2:
+            await t.async_bootstrap(object(), "sensor.p", "sensor.wd", NOW)
+        recent = [s for s in t._samples if NOW - s[0] < timedelta(hours=6.4)]
+        assert recent and all(s[2] is None for s in recent)
+
+    async def test_bootstrap_without_recorder(self):
+        """I6: no recorder must not raise."""
+        t = SagerTracker()
+        with patch("custom_components.local_weather_forecast.sager.get_instance", side_effect=KeyError("recorder")):
+            await t.async_bootstrap(object(), "sensor.p", "sensor.wd", NOW)
+        assert t._samples == []
+
+    def test_sky_windy_and_precipitation(self):
+        """I2: every LWF condition gives a sky level."""
+        from custom_components.local_weather_forecast.sager import sager_sky_level
+
+        assert sager_sky_level(None, False, "windy") == (2, "condition")
+        assert sager_sky_level(None, False, "windy-variant") == (4, "condition")
+        for cond in ("rainy", "pouring", "snowy", "snowy-rainy", "lightning-rainy", "lightning", "hail"):
+            assert sager_sky_level(None, False, cond) == (5, "condition"), cond
+
+    def test_unmapped_condition_falls_back_to_pressure(self):
+        """I2: 'exceptional' (or unknown) uses the rough sky from pressure."""
+        from custom_components.local_weather_forecast.sager import entry_sager_forecast, get_sager_tracker
+
+        hass = SimpleNamespace(data={})
+        _fill(get_sager_tracker(hass, "e"))
+        result, status, source = entry_sager_forecast(
+            hass, "e", {"wind_direction_sensor": "sensor.wd"}, NOW, LAT,
+            cloud_cover=None, raining=False, condition="exceptional", fallback_condition="cloudy",
+        )
+        assert status == "ok" and source == "pressure"
+
+    def test_southern_hemisphere_mirrors_wind_trend(self):
+        """I3: S -> W in the south is the mirror of N -> W in the north (backing)."""
+        south, north = SagerTracker(), SagerTracker()
+        _fill(south, b_start=180.0, b_end=270.0)
+        _fill(north, b_start=360.0, b_end=270.0)
+        r_south, s_status = south.predict(NOW, -34.0, 2)
+        r_north, n_status = north.predict(NOW, 48.0, 2)
+        assert s_status == n_status == "ok"
+        assert r_south.letter == r_north.letter
+
+    async def test_feed_skips_unavailable_pressure(self):
+        """I5: a stale or default p0 is not stored when the pressure sensor is down."""
+        from custom_components.local_weather_forecast.sager import get_sager_tracker
+        from custom_components.local_weather_forecast.sensor import LocalForecastMainSensor
+
+        s = LocalForecastMainSensor.__new__(LocalForecastMainSensor)
+        states = {"sensor.p": SimpleNamespace(state="unavailable", attributes={})}
+        s.hass = SimpleNamespace(data={}, states=SimpleNamespace(get=states.get))
+        s.config_entry = SimpleNamespace(
+            entry_id="e2", data={"pressure_sensor": "sensor.p", "wind_direction_sensor": "sensor.wd"}
+        )
+        s._get_sensor_value = AsyncMock(return_value=200.0)
+        await s._feed_sager(1013.25)
+        assert get_sager_tracker(s.hass, "e2")._samples == []
+        states["sensor.p"] = SimpleNamespace(state="1001.2", attributes={})
+        await s._feed_sager(1013.25)
+        assert len(get_sager_tracker(s.hass, "e2")._samples) == 1
+
+    def test_enable_sager_reloads(self):
+        """I4: toggling enable_sager reloads the integration (adds/removes the detail sensor)."""
+        from custom_components.local_weather_forecast import RELOAD_KEYS
+
+        assert "enable_sager" in RELOAD_KEYS

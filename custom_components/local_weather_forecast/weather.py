@@ -141,6 +141,7 @@ from .sager import (
     get_sager_tracker,
     models_used,
     sager_attributes,
+    sager_condition_from_pressure,
 )
 from .verification import ForecastVerifier
 
@@ -2006,6 +2007,9 @@ class LocalWeatherForecastWeather(WeatherEntity):
             cloud_cover=self.cloud_coverage,
             raining=self._rain_sensor_ok() and self._current_rain_rate() > 0,
             condition=self.condition,
+            fallback_condition=sager_condition_from_pressure(
+                get_sager_tracker(self.hass, self._entry.entry_id).latest_pressure
+            ),
         )
 
     def _sager_vote(self, forecast_model: str, now=None) -> int | None:

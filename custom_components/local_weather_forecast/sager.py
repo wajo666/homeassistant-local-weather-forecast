@@ -17,6 +17,7 @@ here is an independent implementation.
 """
 from __future__ import annotations
 
+import bisect
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 import logging
@@ -144,9 +145,19 @@ def sager_sky_level(
         return 1, "condition"
     if condition == "partlycloudy":
         return 2, "condition"
-    if condition in ("cloudy", "fog"):
+    if condition in ("cloudy", "fog", "windy-variant"):
         return 4, "condition"
+    if condition == "windy":
+        return 2, "condition"
+    if condition in _PRECIPITATION_CONDITIONS:
+        return 5, "condition"
     return None, "none"
+
+
+# Conditions with precipitation (sky level 5, "raining")
+_PRECIPITATION_CONDITIONS = (
+    "rainy", "pouring", "snowy", "snowy-rainy", "lightning-rainy", "lightning", "hail",
+)
 
 
 def _zone_directions(latitude: float) -> tuple[str, ...]:
@@ -161,6 +172,17 @@ def _zone_directions(latitude: float) -> tuple[str, ...]:
     if latitude > -66.6:
         return _DIRS_TEMPERATE_SOUTH
     return _DIRS_POLAR_TROPICAL_SOUTH
+
+
+def _zone_mirrored(latitude: float) -> bool:
+    """True when the zone's direction order runs anticlockwise (southern zones).
+
+    The table is for the temperate north; in a mirrored zone a clockwise
+    (veering) shift corresponds to a backing shift in the table.
+    """
+    dirs = _zone_directions(latitude)
+    i = dirs.index("N")
+    return dirs[(i + 1) % 8] == "NW"
 
 
 def sager_direction_index(bearing_deg: float, latitude: float) -> int:
@@ -258,7 +280,12 @@ class SagerTracker:
     ) -> None:
         """Store a reading (sea-level pressure, wind direction and speed)."""
         sample = (now, float(qnh), _valid_bearing(bearing), wind_speed_ms)
-        if self._samples and now - self._samples[-1][0] < MIN_SPACING:
+        if self._samples and now < self._samples[-1][0]:
+            return  # older than what we have (out of order)
+        # Keep stored samples at least MIN_SPACING apart, but the newest
+        # sample always current: replace the last one only while it is
+        # within MIN_SPACING of the one before it
+        if len(self._samples) >= 2 and now - self._samples[-2][0] < MIN_SPACING:
             self._samples[-1] = sample
         else:
             self._samples.append(sample)
@@ -271,40 +298,54 @@ class SagerTracker:
         wind_dir_entity: str,
         now: datetime,
     ) -> None:
-        """Fill the last 6 hours from the recorder, so a restart needs no warm-up."""
-        start = now - WINDOW - timedelta(minutes=10)
-        recorder = get_instance(hass)
+        """Fill the last hours from the recorder, so a restart needs no warm-up.
 
-        async def _states(entity_id: str) -> list[tuple[datetime, float]]:
-            result = await recorder.async_add_executor_job(
-                history.state_changes_during_period, hass, start, now, entity_id
-            )
-            values = []
+        Recorder states are steps (a value holds until the next change), so
+        both series are sampled every MIN_SPACING with the value in force at
+        that time; an unavailable wind vane gives no bearing for that time.
+        """
+        start = now - KEEP
+
+        def _read(entity_id: str) -> list[tuple[datetime, float | None]]:
+            result = history.state_changes_during_period(hass, start, now, entity_id)
+            steps = []
             for state in (result or {}).get(entity_id, []):
                 try:
-                    values.append((state.last_updated, float(state.state)))
+                    value = float(state.state)
                 except (TypeError, ValueError):
-                    continue
-            return values
+                    value = None
+                steps.append((state.last_updated, value))
+            steps.sort(key=lambda step: step[0])
+            return steps
 
         try:
-            pressures = await _states(pressure_entity)
-            bearings = await _states(wind_dir_entity)
+            recorder = get_instance(hass)
+            pressures = await recorder.async_add_executor_job(_read, pressure_entity)
+            bearings = await recorder.async_add_executor_job(_read, wind_dir_entity)
         except Exception as err:  # recorder not ready or not installed
             _LOGGER.debug("Sager bootstrap skipped: %s", err)
             return
 
-        existing = self._samples
+        def _value_at(steps, times, when):
+            i = bisect.bisect_right(times, when) - 1
+            return steps[i][1] if i >= 0 else None
+
+        p_times = [t for t, _v in pressures]
+        b_times = [t for t, _v in bearings]
+        samples: list[_Sample] = []
+        when = start
+        while when <= now:
+            qnh = _value_at(pressures, p_times, when)
+            if qnh is not None:
+                samples.append((when, qnh, _valid_bearing(_value_at(bearings, b_times, when)), None))
+            when += MIN_SPACING
+        # Readings fed since start-up are newer than the recorder grid
+        last = samples[-1][0] if samples else None
+        newer = [x for x in self._samples if last is None or x[0] > last]
         self._samples = []
-        for when, qnh in pressures:
-            bearing = None
-            for b_when, b_value in bearings:
-                if b_when <= when:
-                    bearing = b_value
-            self.add(when, qnh, bearing, None)
-        for sample in existing:
+        for sample in samples + newer:
             self.add(*sample)
-        _LOGGER.debug("Sager bootstrap: %d samples from the recorder", len(pressures))
+        _LOGGER.debug("Sager bootstrap: %d samples from the recorder", len(samples))
 
     @property
     def latest_pressure(self) -> float | None:
@@ -346,6 +387,8 @@ class SagerTracker:
         else:
             direction = sager_direction_index(latest[2], latitude)
             wind_trend = sager_wind_trend(old[2], latest[2])
+            if _zone_mirrored(latitude) and wind_trend != WIND_STEADY:
+                wind_trend = WIND_BACKING if wind_trend == WIND_VEERING else WIND_VEERING
         result = sager_lookup(
             direction,
             wind_trend,
@@ -418,6 +461,7 @@ def entry_sager_forecast(
     raining: bool,
     condition: str | None,
     condition_source: str = "condition",
+    fallback_condition: str | None = None,
 ) -> tuple[SagerResult | None, str, str]:
     """Sager forecast of a config entry: (result, status, sky source).
 
@@ -431,6 +475,11 @@ def entry_sager_forecast(
     sky, source = sager_sky_level(cloud_cover, raining, condition)
     if source == "condition":
         source = condition_source
+    elif sky is None and fallback_condition is not None:
+        # Condition without a sky level (e.g. "exceptional"): rough sky from pressure
+        sky, source = sager_sky_level(None, False, fallback_condition)
+        if sky is not None:
+            source = "pressure"
     result, status = get_sager_tracker(hass, entry_id).predict(now, latitude, sky)
     return result, status, source
 

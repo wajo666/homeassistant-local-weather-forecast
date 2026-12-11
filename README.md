@@ -347,6 +347,9 @@ Sager's forecast letter (A–Y) is mapped to the same 0–25 forecast code as th
 other models. In **Enhanced** it is a third vote next to Zambretti and Negretti
 & Zambra for hours 4–24 (equal weights, mean of the three codes); hours 0–3 stay
 the observed condition and nowcast, and after 24 hours Sager does not vote.
+The `sensor.local_forecast_enhanced` forecast text (the barometric forecast for
+now) also includes the Sager vote. The weather entity's current condition is
+measured, not forecast, so Sager does not change it.
 It can also be selected as its own **forecast model** (`sager`): the forecast
 then uses Sager's code for the next 24 hours and the Zambretti + Negretti mean
 when Sager has no forecast (warming up, missing table entry) and after 24 hours.
@@ -527,7 +530,7 @@ Go to **Settings** → **Integrations** → **Local Weather Forecast** → **Con
 | `sager_status` | `ok`, `warming_up` (less than 5 h of readings), `no_wind_direction`, `no_sky`, `no_forecast` (no table entry), `disabled` |
 | `sager_sky_source` | `rain_sensor`, `solar`, `condition`, `pressure` or `none` |
 | `sager_wind_forecast` | Expected wind, e.g. `SW-W 6 Bft` (Beaufort only where Sager or the current wind gives it) |
-| `models_used` | Models that made the shown forecast, e.g. `["zambretti", "negretti", "sager"]` |
+| `models_used` | Models that make the barometric forecast of the selected model, e.g. `["zambretti", "negretti", "sager"]` |
 
 > **Note:** Only one Local Weather Forecast instance can be configured.
 > Entities can be renamed in the UI; the integration follows the new entity IDs.
