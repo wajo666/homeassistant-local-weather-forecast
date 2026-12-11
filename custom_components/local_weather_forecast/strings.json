@@ -59,7 +59,8 @@
           "enable_weather_entity": "Enable Weather Entity",
           "enable_sager": "Sager Weathercaster",
           "enable_analog": "Analog forecast from this station's history",
-          "analog_history_import": "Import up to 365 days of recorder statistics on first start"
+          "analog_history_import": "Import up to 365 days of recorder statistics on first start",
+          "enable_rain_mos": "Learn rain probability with MOS regression (needs rain sensor)"
         },
         "data_description": {
           "pressure_sensor": "Barometric pressure sensor (required). Supports hPa, mbar, inHg, mmHg - automatically converted.",
@@ -73,7 +74,8 @@
           "enable_weather_entity": "Create a weather entity that can be used in weather cards and automations",
           "enable_sager": "Third forecast model in Enhanced: uses wind direction and its change over 6 h. Needs a wind direction sensor, otherwise it is not used.",
           "enable_analog": "Keeps an hourly log of this station's measurements and looks up the most similar past hours of the same season. What followed them is blended into the next 24 hours, but only after it has shown smaller errors than the current forecast at this station.",
-          "analog_history_import": "Fills the empty log once from Home Assistant's long-term statistics (sensors with a state class), so the analog forecast does not have to wait weeks for history. Wind direction is not imported."
+          "analog_history_import": "Fills the empty log once from Home Assistant's long-term statistics (sensors with a state class), so the analog forecast does not have to wait weeks for history. Wind direction is not imported.",
+          "enable_rain_mos": "Learns how the forecast rain chance, pressure tendency, humidity, dew point spread, wind direction and cloud cover relate to the rain this station's gauge measured (logistic regression). It replaces the simple calibration only after it has shown a smaller error. Without a rain sensor it is not used."
         }
       }
     },

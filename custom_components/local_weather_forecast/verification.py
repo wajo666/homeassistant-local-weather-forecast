@@ -23,6 +23,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 import logging
+import math
 from typing import Any
 
 from homeassistant.core import HomeAssistant
@@ -66,6 +67,60 @@ ANALOG_WEIGHT = 0.5       # share of the analog when it has the smaller error
 ANALOG_MAX_N = 2000       # older samples fade out (sums halved)
 ANALOG_MAX_LEAD = 24
 
+# MOS for the precipitation probability (online logistic regression)
+MOS_MIN_SAMPLES = 200     # verified hours per lead bucket before MOS may be used
+MOS_STEP = 0.02           # SGD learning rate
+MOS_L2 = 1e-3             # pull towards the starting weights (= raw probability)
+MOS_BRIER_WINDOW = 500    # Brier scores are moving averages over ~this many hours
+MOS_DEFAULT_MODEL = "enhanced"
+
+
+def _logit(p: float) -> float:
+    p = min(0.98, max(0.02, p))
+    return math.log(p / (1 - p))
+
+
+def rain_mos_features(
+    raw_prob: float,
+    dp3: float | None,
+    rh: float | None,
+    temp: float | None,
+    dewpoint: float | None,
+    wd: float | None,
+    cloud: float | None,
+) -> list[float]:
+    """MOS predictors for one forecast hour (13 numbers).
+
+    [1, logit(raw), dp3/3, (rh-75)/15, (temp-dewpoint)/5, sin wd, cos wd,
+    cloud/100] plus 1/0 indicators of whether the pressure tendency, humidity,
+    dew point spread, wind direction and cloud cover were measured; a missing
+    input is 0 and its indicator 0. raw_prob is in %.
+    """
+    has_dp3 = dp3 is not None
+    has_rh = rh is not None
+    has_spread = temp is not None and dewpoint is not None
+    has_wd = wd is not None
+    has_cloud = cloud is not None
+    return [
+        1.0,
+        _logit(float(raw_prob) / 100.0),
+        float(dp3) / 3.0 if has_dp3 else 0.0,
+        (float(rh) - 75.0) / 15.0 if has_rh else 0.0,
+        (float(temp) - float(dewpoint)) / 5.0 if has_spread else 0.0,
+        math.sin(math.radians(float(wd))) if has_wd else 0.0,
+        math.cos(math.radians(float(wd))) if has_wd else 0.0,
+        float(cloud) / 100.0 if has_cloud else 0.0,
+        1.0 if has_dp3 else 0.0,
+        1.0 if has_rh else 0.0,
+        1.0 if has_spread else 0.0,
+        1.0 if has_wd else 0.0,
+        1.0 if has_cloud else 0.0,
+    ]
+
+
+# Starting weights: MOS begins as the raw probability itself
+MOS_START = [0.0, 1.0] + [0.0] * 11
+
 
 def lead_bucket(lead_hours: int) -> str | None:
     """Return the bucket key for a lead time, or None if out of range."""
@@ -100,6 +155,7 @@ class ForecastVerifier:
         m = models.setdefault(model, {"pending": {}, "bias": {}, "last_record": None})
         m.setdefault("pending_rain", {})
         m.setdefault("rain", {})
+        m.setdefault("mos", {})
         return m
 
     def _station(self) -> dict[str, Any]:
@@ -114,7 +170,13 @@ class ForecastVerifier:
         self._store.async_delay_save(lambda: self._data, 30)
 
     # ------------------------------------------------------------------ record
-    def record(self, model: str, forecasts: list[dict], now: datetime | None = None) -> bool:
+    def record(
+        self,
+        model: str,
+        forecasts: list[dict],
+        now: datetime | None = None,
+        mos_inputs: dict[str, float | None] | None = None,
+    ) -> bool:
         """Store the raw hourly temperatures of a forecast (once per hour).
 
         Args:
@@ -123,6 +185,8 @@ class ForecastVerifier:
                 "temperature" (as shown, after correction) and optionally
                 "raw_temperature" (before correction)
             now: Current time (UTC); defaults to now
+            mos_inputs: Current dp3, rh, temp, dewpoint, wd, cloud for the
+                rain MOS (None = MOS not learned)
 
         Returns:
             True if the forecast was recorded
@@ -149,9 +213,14 @@ class ForecastVerifier:
             if prob is not None:
                 try:
                     raw_prob = float(f.get("raw_precipitation_probability", prob))
-                    m["pending_rain"].setdefault(target.isoformat(), []).append(
-                        [lead, round(raw_prob, 1), round(float(prob), 1)]
-                    )
+                    entry = [lead, round(raw_prob, 1), round(float(prob), 1)]
+                    if mos_inputs is not None:
+                        entry.append([round(x, 4) for x in rain_mos_features(
+                            raw_prob,
+                            mos_inputs.get("dp3"), mos_inputs.get("rh"), mos_inputs.get("temp"),
+                            mos_inputs.get("dewpoint"), mos_inputs.get("wd"), mos_inputs.get("cloud"),
+                        )])
+                    m["pending_rain"].setdefault(target.isoformat(), []).append(entry)
                 except (TypeError, ValueError):
                     pass
 
@@ -254,9 +323,18 @@ class ForecastVerifier:
                 self._save()
             return 0
         outcome = 1.0 if rained else 0.0
+        # MOS first: its baseline is the band calibration before this hour
+        for entry in entries:
+            if len(entry) > 3 and isinstance(entry[3], list) and len(entry[3]) == len(MOS_START):
+                lead, raw = int(entry[0]), float(entry[1])
+                self.learn_rain_mos(
+                    lead, entry[3], bool(rained),
+                    baseline_prob=self.rain_probability(model, lead, raw), model=model,
+                )
         stats: dict[str, dict] = m["rain"]
         total = stats.setdefault("_all", {"n": 0, "brier": 0.0, "brier_raw": 0.0})
-        for lead, raw, shown in entries:
+        for entry in entries:
+            lead, raw, shown = entry[0], entry[1], entry[2]
             bucket = lead_bucket(int(lead))
             if bucket is None:
                 continue
@@ -360,6 +438,81 @@ class ForecastVerifier:
             factor = max(0.0, min(1.2, stat["xy"] / stat["xx"]))
             result[lead] = (factor, stat["n"] / (stat["n"] + PRESSURE_SHRINK))
         return result
+
+    # ---------------------------------------------------------------- MOS
+    def _mos_bucket(self, model: str, lead: int, create: bool) -> dict[str, Any] | None:
+        bucket = lead_bucket(int(lead))
+        if bucket is None:
+            return None
+        mos = self._model(model)["mos"]
+        if bucket not in mos:
+            if not create:
+                return None
+            mos[bucket] = {"w": list(MOS_START), "n": 0, "brier_mos": 0.0, "brier_base": 0.0}
+        return mos[bucket]
+
+    @staticmethod
+    def _mos_predict(weights: list[float], features: list[float]) -> float:
+        z = sum(w * x for w, x in zip(weights, features))
+        z = max(-30.0, min(30.0, z))
+        return 1.0 / (1.0 + math.exp(-z))
+
+    def learn_rain_mos(
+        self,
+        lead: int,
+        features: list[float],
+        rained: bool,
+        baseline_prob: float | None = None,
+        model: str = MOS_DEFAULT_MODEL,
+    ) -> None:
+        """One SGD step of the rain MOS, and its Brier score against the baseline.
+
+        baseline_prob (%): the band-calibrated probability of the same hour,
+        which MOS has to beat before it is used.
+        """
+        stat = self._mos_bucket(model, lead, create=True)
+        if stat is None or len(features) != len(MOS_START):
+            return
+        outcome = 1.0 if rained else 0.0
+        p = self._mos_predict(stat["w"], features)
+        base = (baseline_prob if baseline_prob is not None else 100.0 / (1.0 + math.exp(-features[1]))) / 100.0
+        n = stat["n"]
+        alpha = max(1.0 / (n + 1), 1.0 / MOS_BRIER_WINDOW)
+        stat["brier_mos"] = round(stat["brier_mos"] + alpha * ((p - outcome) ** 2 - stat["brier_mos"]), 5)
+        stat["brier_base"] = round(stat["brier_base"] + alpha * ((base - outcome) ** 2 - stat["brier_base"]), 5)
+        stat["n"] = n + 1
+        error = p - outcome
+        stat["w"] = [
+            round(w - MOS_STEP * (error * x + MOS_L2 * (w - w0)), 5)
+            for w, x, w0 in zip(stat["w"], features, MOS_START)
+        ]
+        self._save()
+
+    def rain_mos_probability(
+        self, lead: int, features: list[float], model: str = MOS_DEFAULT_MODEL
+    ) -> float | None:
+        """MOS probability (%) once it beats the band calibration, else None."""
+        stat = self._mos_bucket(model, lead, create=False)
+        if (
+            stat is None
+            or stat["n"] < MOS_MIN_SAMPLES
+            or stat["brier_mos"] >= stat["brier_base"]
+            or len(features) != len(MOS_START)
+        ):
+            return None
+        return round(100.0 * self._mos_predict(stat["w"], features), 1)
+
+    def rain_mos_summary(self, model: str) -> dict[str, Any]:
+        """Hours learned, sample-weighted Brier score, and whether MOS is used."""
+        buckets = self._model(model)["mos"].values()
+        n = sum(b["n"] for b in buckets)
+        if not n:
+            return {"samples": 0, "brier": None, "active": False}
+        brier = sum(b["brier_mos"] * b["n"] for b in buckets) / n
+        active = any(
+            b["n"] >= MOS_MIN_SAMPLES and b["brier_mos"] < b["brier_base"] for b in buckets
+        )
+        return {"samples": n, "brier": round(brier, 4), "active": active}
 
     # ------------------------------------------------------------- analog
     def _analog(self) -> dict[str, Any]:

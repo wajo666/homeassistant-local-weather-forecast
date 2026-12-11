@@ -17,6 +17,7 @@ from .const import (
     CONF_ENABLE_SAGER,
     CONF_ENABLE_ANALOG,
     CONF_ANALOG_HISTORY_IMPORT,
+    CONF_ENABLE_RAIN_MOS,
     CONF_ENABLE_WEATHER_ENTITY,
     CONF_FORECAST_MODEL,
     CONF_HEMISPHERE,
@@ -34,6 +35,7 @@ from .const import (
     DEFAULT_ENABLE_SAGER,
     DEFAULT_ENABLE_ANALOG,
     DEFAULT_ANALOG_HISTORY_IMPORT,
+    DEFAULT_ENABLE_RAIN_MOS,
     DEFAULT_ENABLE_WEATHER_ENTITY,
     DEFAULT_FORECAST_MODEL,
     DEFAULT_HEMISPHERE,
@@ -782,6 +784,11 @@ class LocalWeatherForecastOptionsFlow(config_entries.OptionsFlow):
                 vol.Optional(
                     CONF_ANALOG_HISTORY_IMPORT,
                     default=current_config.get(CONF_ANALOG_HISTORY_IMPORT, DEFAULT_ANALOG_HISTORY_IMPORT),
+                ): selector.BooleanSelector(),
+                # Rain probability MOS: only learns with a rain sensor
+                vol.Optional(
+                    CONF_ENABLE_RAIN_MOS,
+                    default=current_config.get(CONF_ENABLE_RAIN_MOS, DEFAULT_ENABLE_RAIN_MOS),
                 ): selector.BooleanSelector(),
             }
         )

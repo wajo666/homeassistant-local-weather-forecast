@@ -79,6 +79,7 @@ from .const import (
     CONF_ANALOG_HISTORY_IMPORT,
     CONF_ELEVATION,
     CONF_ENABLE_ANALOG,
+    CONF_ENABLE_RAIN_MOS,
     CONF_ENABLE_WEATHER_ENTITY,
     CONF_FORECAST_MODEL,
     CONF_HEMISPHERE,
@@ -96,6 +97,7 @@ from .const import (
     DEFAULT_ANALOG_HISTORY_IMPORT,
     DEFAULT_ELEVATION,
     DEFAULT_ENABLE_ANALOG,
+    DEFAULT_ENABLE_RAIN_MOS,
     DEFAULT_ENABLE_WEATHER_ENTITY,
     DEFAULT_FORECAST_MODEL,
     DEFAULT_PRESSURE_TYPE,
@@ -149,7 +151,7 @@ from .sager import (
 )
 from .analog import AnalogForecast, find_analogs
 from .station_log import HourRecord, StationLog
-from .verification import ForecastVerifier
+from .verification import ForecastVerifier, rain_mos_features
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -1936,6 +1938,8 @@ class LocalWeatherForecastWeather(WeatherEntity):
         attrs.update(self._sager_state_attributes(self._forecast_model()))
         # Analog forecast from the station log
         attrs.update(self._analog_attributes())
+        # Rain probability MOS
+        attrs.update(self._rain_mos_attributes(self._forecast_model()))
 
         return attrs
 
@@ -2141,10 +2145,9 @@ class LocalWeatherForecastWeather(WeatherEntity):
             hourly_gen.temperature_correction = (
                 lambda lead, target: verifier.correction(forecast_model, lead, target)
             )
-            if self._get_config(CONF_RAIN_RATE_SENSOR):
-                hourly_gen.rain_probability_correction = (
-                    lambda lead, prob: verifier.rain_probability(forecast_model, lead, prob)
-                )
+            rain_correction = self._rain_probability_correction(forecast_model, self._mos_inputs())
+            if rain_correction is not None:
+                hourly_gen.rain_probability_correction = rain_correction
 
         _LOGGER.debug(
             "Forecast inputs: model=%s P=%s hPa ΔP=%s hPa/3h T=%s °C ΔT=%s °C/h RH=%s cloud=%s",
@@ -2311,6 +2314,61 @@ class LocalWeatherForecastWeather(WeatherEntity):
         attrs["analog_temperature_weight"] = w_temp
         return attrs
 
+    # ------------------------------------------------------------------
+    # Rain probability MOS
+    # ------------------------------------------------------------------
+    def _rain_mos_enabled(self) -> bool:
+        return bool(self._get_config(CONF_RAIN_RATE_SENSOR)) and bool(
+            self._get_config_default(CONF_ENABLE_RAIN_MOS, DEFAULT_ENABLE_RAIN_MOS)
+        )
+
+    def _mos_inputs(self) -> dict[str, float | None] | None:
+        """Current MOS predictors (None = MOS off or no rain sensor)."""
+        if not self._rain_mos_enabled():
+            return None
+        bearing = self.wind_bearing
+        return {
+            "dp3": self._read_float_state(
+                resolve_entity_id(self.hass, "sensor.local_forecast_pressurechange")
+            ),
+            "rh": self.humidity,
+            "temp": self.native_temperature,
+            "dewpoint": self.native_dew_point,
+            "wd": float(bearing) if isinstance(bearing, (int, float)) else None,
+            "cloud": self.cloud_coverage,
+        }
+
+    def _rain_probability_correction(self, forecast_model: str, mos_inputs: dict | None):
+        """Calibrated rain chance: MOS once it proved better, else the band calibration."""
+        verifier = self._verifier
+        if verifier is None or not self._get_config(CONF_RAIN_RATE_SENSOR):
+            return None
+        use_mos = mos_inputs is not None and self._rain_mos_enabled()
+
+        def _correct(lead: int, prob: float) -> float:
+            if use_mos:
+                features = rain_mos_features(
+                    prob,
+                    mos_inputs.get("dp3"), mos_inputs.get("rh"), mos_inputs.get("temp"),
+                    mos_inputs.get("dewpoint"), mos_inputs.get("wd"), mos_inputs.get("cloud"),
+                )
+                mos = verifier.rain_mos_probability(lead, features, model=forecast_model)
+                if mos is not None:
+                    return mos
+            return verifier.rain_probability(forecast_model, lead, prob)
+
+        return _correct
+
+    def _rain_mos_attributes(self, forecast_model: str) -> dict[str, Any]:
+        if self._verifier is None or not self._rain_mos_enabled():
+            return {}
+        summary = self._verifier.rain_mos_summary(forecast_model)
+        return {
+            "rain_mos_samples": summary["samples"],
+            "rain_mos_brier": summary["brier"],
+            "rain_mos_active": summary["active"],
+        }
+
     def _learn_from_station(self, now: datetime) -> None:
         """Hourly learning from the station's own sensors (rain, pressure)."""
         verifier = self._verifier
@@ -2362,7 +2420,7 @@ class LocalWeatherForecastWeather(WeatherEntity):
         await self._async_update_analog(now, measured)
         forecasts, hourly_gen = self._generate_hourly_with_generator(24)
         if forecasts:
-            self._verifier.record(model, forecasts)
+            self._verifier.record(model, forecasts, mos_inputs=self._mos_inputs())
             if hourly_gen is not None and hourly_gen.analog_pairs:
                 self._verifier.record_analog(hourly_gen.analog_pairs)
 

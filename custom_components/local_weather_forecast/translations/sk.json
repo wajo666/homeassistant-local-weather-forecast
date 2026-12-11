@@ -59,7 +59,8 @@
           "enable_weather_entity": "Povoliť weather entitu",
           "enable_sager": "Sager Weathercaster",
           "enable_analog": "Analógová predpoveď z histórie tejto stanice",
-          "analog_history_import": "Pri prvom štarte načítať až 365 dní štatistík z recordera"
+          "analog_history_import": "Pri prvom štarte načítať až 365 dní štatistík z recordera",
+          "enable_rain_mos": "Učiť pravdepodobnosť dažďa MOS regresiou (potrebuje senzor dažďa)"
         },
         "data_description": {
           "pressure_sensor": "Barometrický tlakový senzor (povinný). Podporuje hPa, mbar, inHg, mmHg - automaticky konvertované.",
@@ -73,7 +74,8 @@
           "enable_weather_entity": "Vytvorte weather entitu ktorú možno použiť v kartách počasia a automatizáciách",
           "enable_sager": "Tretí predpovedný model v Enhanced: používa smer vetra a jeho zmenu za 6 h. Potrebuje senzor smeru vetra, inak sa nepoužije.",
           "enable_analog": "Vedie hodinový záznam meraní tejto stanice a hľadá najpodobnejšie minulé hodiny z rovnakého obdobia roka. Čo po nich nasledovalo, sa primieša do nasledujúcich 24 hodín, ale až keď na tejto stanici preukáže menšiu chybu ako súčasná predpoveď.",
-          "analog_history_import": "Prázdny záznam sa raz naplní z dlhodobých štatistík Home Assistant (senzory so state class), aby analógová predpoveď nemusela týždne čakať na históriu. Smer vetra sa nenačítava."
+          "analog_history_import": "Prázdny záznam sa raz naplní z dlhodobých štatistík Home Assistant (senzory so state class), aby analógová predpoveď nemusela týždne čakať na históriu. Smer vetra sa nenačítava.",
+          "enable_rain_mos": "Učí sa, ako predpovedaná šanca dažďa, tendencia tlaku, vlhkosť, rozdiel teploty a rosného bodu, smer vetra a oblačnosť súvisia s dažďom, ktorý nameral dažďomer tejto stanice (logistická regresia). Jednoduchú kalibráciu nahradí až keď preukáže menšiu chybu. Bez senzora dažďa sa nepoužije."
         }
       }
     },
