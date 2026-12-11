@@ -122,3 +122,30 @@ ADJUSTMENT_TEMPLATES = {
     "convective_risk_high": ("Gewitter wahrscheinlich (Td={value}°C)", "Thunderstorm likely (Td={value}°C)", "Πιθανολογείται καταιγίδα (Td={value}°C)", "Temporale probabile (Td={value}°C)", "Búrka pravdepodobná (Td={value}°C)"),
 }
 
+
+
+# Sager Weathercaster forecast letters (own wording)
+# Format: [German, English, Greek, Italian, Slovak]
+SAGER_FORECAST_TEXTS = {
+    "A": ("Schön", "Fair", "Καλός καιρός", "Bel tempo", "Pekne"),
+    "B": ("Schön und wärmer", "Fair and warmer", "Καλός καιρός, θερμότερα", "Bel tempo, più caldo", "Pekne, otepľovanie"),
+    "C": ("Schön und kühler", "Fair and cooler", "Καλός καιρός, ψυχρότερα", "Bel tempo, più fresco", "Pekne, ochladenie"),
+    "D": ("Unbeständig", "Unsettled", "Ασταθής καιρός", "Instabile", "Premenlivo"),
+    "E": ("Unbeständig und wärmer", "Unsettled and warmer", "Ασταθής, θερμότερα", "Instabile, più caldo", "Premenlivo, otepľovanie"),
+    "F": ("Unbeständig und kühler", "Unsettled and cooler", "Ασταθής, ψυχρότερα", "Instabile, più fresco", "Premenlivo, ochladenie"),
+    "G": ("Zunehmende Bewölkung, später Niederschlag", "Clouding over, precipitation later", "Αυξανόμενη νέφωση, αργότερα βροχή", "Nuvolosità in aumento, poi precipitazioni", "Pribúda oblačnosť, neskôr zrážky"),
+    "H": ("Zunehmende Bewölkung, später Niederschlag, wärmer", "Clouding over, precipitation later, warmer", "Αυξανόμενη νέφωση, αργότερα βροχή, θερμότερα", "Nuvolosità in aumento, poi precipitazioni, più caldo", "Pribúda oblačnosť, neskôr zrážky, otepľovanie"),
+    "J": ("Schauer", "Showers", "Μπόρες", "Rovesci", "Prehánky"),
+    "K": ("Schauer, wärmer", "Showers, warmer", "Μπόρες, θερμότερα", "Rovesci, più caldo", "Prehánky, otepľovanie"),
+    "L": ("Schauer, kühler", "Showers, cooler", "Μπόρες, ψυχρότερα", "Rovesci, più fresco", "Prehánky, ochladenie"),
+    "M": ("Niederschlag", "Precipitation", "Βροχή", "Precipitazioni", "Zrážky"),
+    "N": ("Niederschlag, wärmer", "Precipitation, warmer", "Βροχή, θερμότερα", "Precipitazioni, più caldo", "Zrážky, otepľovanie"),
+    "P": ("Niederschlag, kühler, Besserung innerhalb 24 h", "Precipitation, turning cooler, improving within 24 h", "Βροχή, ψυχρότερα, βελτίωση εντός 24 ωρών", "Precipitazioni, più fresco, miglioramento entro 24 h", "Zrážky, ochladenie, do 24 h zlepšenie"),
+    "R": ("Niederschlag, Besserung innerhalb 12 h", "Precipitation, improving within 12 h", "Βροχή, βελτίωση εντός 12 ωρών", "Precipitazioni, miglioramento entro 12 h", "Zrážky, do 12 h zlepšenie"),
+    "S": ("Niederschlag, Besserung innerhalb 12 h, kühler", "Precipitation, improving within 12 h, cooler", "Βροχή, βελτίωση εντός 12 ωρών, ψυχρότερα", "Precipitazioni, miglioramento entro 12 h, più fresco", "Zrážky, do 12 h zlepšenie, ochladenie"),
+    "T": ("Niederschlag, Besserung innerhalb 6 h", "Precipitation, improving within 6 h", "Βροχή, βελτίωση εντός 6 ωρών", "Precipitazioni, miglioramento entro 6 h", "Zrážky, do 6 h zlepšenie"),
+    "U": ("Niederschlag, Besserung innerhalb 6 h, kühler", "Precipitation, improving within 6 h, cooler", "Βροχή, βελτίωση εντός 6 ωρών, ψυχρότερα", "Precipitazioni, miglioramento entro 6 h, più fresco", "Zrážky, do 6 h zlepšenie, ochladenie"),
+    "W": ("Niederschlag, innerhalb 6 h schön, kühler", "Precipitation, fair within 6 h, cooler", "Βροχή, καλός καιρός εντός 6 ωρών, ψυχρότερα", "Precipitazioni, bel tempo entro 6 h, più fresco", "Zrážky, do 6 h pekne, ochladenie"),
+    "X": ("Unbeständig, dann schön", "Unsettled, then fair", "Ασταθής, μετά καλός καιρός", "Instabile, poi bel tempo", "Premenlivo, potom pekne"),
+    "Y": ("Unbeständig, innerhalb 6 h schön, kühler", "Unsettled, fair within 6 h, cooler", "Ασταθής, καλός καιρός εντός 6 ωρών, ψυχρότερα", "Instabile, bel tempo entro 6 h, più fresco", "Premenlivo, do 6 h pekne, ochladenie"),
+}

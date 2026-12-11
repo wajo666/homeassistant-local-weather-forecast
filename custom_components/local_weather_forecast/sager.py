@@ -20,6 +20,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import math
 
+from .forecast_data import SAGER_FORECAST_TEXTS
 from .sager_table import SAGER_TABLE
 
 # Pressure levels 1..8 (sea-level hPa, lower bound of each level)
@@ -47,6 +48,23 @@ _COMPASS = ("N", "NE", "E", "SE", "S", "SW", "W", "NW")
 _DIRECTION_LETTERS = ("ABC", "DEF", "GHJ", "KLM", "NOP", "QRS", "TUV", "WXY")
 _TREND_POSITION = {WIND_BACKING: 0, WIND_STEADY: 1, WIND_VEERING: 2}
 CALM_LETTER = "Z"
+
+# Sager forecast letter -> LWF forecast code (0-25). Each Sager category gets
+# the centre of the LWF band with the same meaning (see forecast_mapping.py):
+# fair -> 1 (sunny), fair later -> 5/8 (partly cloudy), unsettled -> 13 and
+# improving precipitation -> 12 (cloudy), precipitation with or before
+# improvement -> 16-19, steady precipitation -> 22 (rain).
+SAGER_LETTER_TO_CODE: dict[str, int] = {
+    "A": 1, "B": 1, "C": 1,
+    "X": 8, "Y": 5, "W": 8,
+    "D": 13, "E": 13, "F": 13,
+    "T": 12, "U": 12,
+    "R": 16, "S": 16,
+    "G": 17, "H": 17,
+    "J": 18, "K": 18, "L": 18,
+    "P": 19,
+    "M": 22, "N": 22,
+}
 
 
 @dataclass(frozen=True)
@@ -165,4 +183,13 @@ def sager_lookup(
         velocity=value[1],
         wind_from=value[2],
         wind_to=value[3] if len(value) > 3 else None,
+        code=SAGER_LETTER_TO_CODE.get(value[0]),
     )
+
+
+def sager_text(letter: str, lang_index: int) -> str:
+    """Forecast text of a Sager letter (language index as in forecast_data)."""
+    texts = SAGER_FORECAST_TEXTS.get(letter)
+    if not texts:
+        return letter
+    return texts[lang_index] if 0 <= lang_index < len(texts) else texts[1]

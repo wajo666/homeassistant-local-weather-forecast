@@ -57,3 +57,41 @@ class TestSagerAlgorithm:
 
     def test_table_complete(self):
         assert len(SAGER_TABLE) == 4991
+
+
+class TestSagerMapping:
+    def test_every_table_letter_has_code_and_text(self):
+        from custom_components.local_weather_forecast.sager import (
+            SAGER_LETTER_TO_CODE,
+            sager_text,
+        )
+
+        letters = {v[0] for v in SAGER_TABLE.values()}
+        for letter in letters:
+            assert letter in SAGER_LETTER_TO_CODE
+            for lang in range(5):
+                assert sager_text(letter, lang)
+
+    def test_mapping_monotonic_examples(self):
+        from custom_components.local_weather_forecast.sager import SAGER_LETTER_TO_CODE
+
+        assert SAGER_LETTER_TO_CODE["A"] < SAGER_LETTER_TO_CODE["D"] < SAGER_LETTER_TO_CODE["M"]
+
+    def test_mapped_codes_give_expected_conditions(self):
+        from custom_components.local_weather_forecast.forecast_mapping import (
+            forecast_code_to_condition,
+        )
+        from custom_components.local_weather_forecast.sager import SAGER_LETTER_TO_CODE
+
+        expected = {"A": "sunny", "X": "partlycloudy", "D": "cloudy", "J": "rainy", "M": "rainy"}
+        for letter, condition in expected.items():
+            assert forecast_code_to_condition(SAGER_LETTER_TO_CODE[letter], temperature=15.0) == condition
+
+    def test_lookup_fills_code(self):
+        r = sager_lookup(0, 3, 1, 1, 1, calm=False)  # "C" fair and cooler
+        assert r.code == 1
+
+    def test_unknown_letter_text_falls_back(self):
+        from custom_components.local_weather_forecast.sager import sager_text
+
+        assert sager_text("?", 1) == "?"
