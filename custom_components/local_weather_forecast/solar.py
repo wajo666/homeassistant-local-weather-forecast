@@ -6,8 +6,8 @@ works the same in every country and in both hemispheres:
 - solar declination, equation of time, solar noon, day length
 - local apparent solar time and solar elevation
 - diurnal temperature position following Parton & Logan (1981):
-  sine curve from sunrise (minimum) to the afternoon maximum, then an
-  exponential decay through the night back to the minimum at sunrise
+  sine curve from the minimum (1 h after sunrise) to the afternoon maximum,
+  then an exponential decay through the night back to the minimum
 - typical diurnal temperature range from the noon sun elevation
 
 Reference: Parton, W.J. & Logan, J.A. (1981). A model for diurnal variation
@@ -25,7 +25,7 @@ FALLBACK_LONGITUDE = 0.0
 
 # Hours from sunrise to the temperature minimum (the morning rise starts
 # slowly while the low sun warms the ground first)
-MIN_TEMP_LAG_H = 0.0
+MIN_TEMP_LAG_H = 1.0
 
 # Parton-Logan night decay coefficient for screen-level air temperature
 NIGHT_DECAY_B = 2.2

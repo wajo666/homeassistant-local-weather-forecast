@@ -23,12 +23,9 @@ from . import solar
 
 # Time constant (h) of the cooling under rain/showers/storm forecast codes
 WEATHER_COOLING_TAU_H = 3.0
-# Scale of the cooling trend of the unsettled/wet forecast codes (11-25)
-WET_TREND_SCALE = 1.0
 # Precipitation cools the air towards the wet-bulb temperature; share of the
 # wet-bulb depression reached under showers / rain / storm codes
 RAIN_COOLING_SHARE = {16: 0.5, 18: 0.8, 22: 1.0}
-RAIN_COOLING_WET_BULB = False
 from .sager import SAGER_MAX_LEAD_HOURS
 
 _LOGGER = logging.getLogger(__name__)
@@ -446,10 +443,9 @@ def generate_enhanced_hourly_forecast(
 def _get_forecast_temperature_bias(forecast_code: int) -> float:
     """Get temperature trend bias based on forecast direction.
 
-    Forecast direction affects temperature trend:
-    - Worsening weather (storms, rain) → cooling bias
-    - Improving weather (sunny, clear) → warming bias
-    - Stable weather (cloudy) → neutral
+    Fine weather (codes 0-10) warms with a strong sun (scaled by the noon sun
+    height in calculate_weather_aware_temperature); unsettled and wet codes
+    have no trend of their own.
 
     Args:
         forecast_code: Forecast code (0-25)
@@ -472,18 +468,11 @@ def _get_forecast_temperature_bias(forecast_code: int) -> float:
         # Fair weather - SLIGHT WARMING bias
         # Mixed conditions, but generally pleasant
         return +0.04  # +1.0°C/day slight warming
-    elif forecast_code <= 15:
-        # Unsettled, changeable - STRONG COOLING bias
-        # Increasing clouds, possible precipitation, reduced solar heating
-        return -0.15  # -3.6°C/day strong cooling (match external services)
-    elif forecast_code <= 20:
-        # Rain at times - VERY STRONG COOLING bias
-        # Cloudy, wet conditions, evaporative cooling
-        return -0.18  # -4.3°C/day very strong cooling tendency
-    else:
-        # Very wet, stormy - VERY STRONG COOLING bias
-        # Heavy precipitation, strong clouds, evaporative cooling
-        return -0.20  # -4.8°C/day very strong cooling
+    # Unsettled and wet codes (11-25): no extra trend. Their smaller day/night
+    # range is in the diurnal amplitude and the cooling by precipitation is
+    # the wet-bulb cooling; a separate cooling trend (up to -2 °C) counted it
+    # twice and made these forecasts about 1-3 °C too cold (one-year backtest)
+    return 0.0
 
     # Note: These biases are ADDED to historical temp_trend
     # Historical trend: short-term inertia (hours)
@@ -558,8 +547,6 @@ def calculate_weather_aware_temperature(
 
     # Forecast direction (improving/worsening) affects temperature trend
     forecast_bias = _get_forecast_temperature_bias(forecast_code)
-    if forecast_bias < 0:
-        forecast_bias *= WET_TREND_SCALE
     if forecast_bias > 0:
         # Fine weather warms only when the sun is strong enough to beat the
         # night-time radiative loss. With a low winter sun a clear anticyclone
@@ -671,7 +658,7 @@ def calculate_weather_aware_temperature(
         solar_radiation=solar_radiation,
         cloud_cover=cloud_cover
     ))
-    if RAIN_COOLING_WET_BULB and forecast_code >= 16 and isinstance(humidity, (int, float)):
+    if forecast_code >= 16 and isinstance(humidity, (int, float)):
         weather_adjustment = _rain_cooling(forecast_code, current_temp, humidity)
     # Rain cooling sets in over a few hours (evaporation, cold outflow), not
     # as a step in the first forecast hour

@@ -292,7 +292,7 @@ class TestSolarGeometry:
         assert solar.day_length_hours(78.0, 355) == 0.0           # polar night
 
     def test_diurnal_position_shape(self):
-        """Minimum at sunrise, maximum after solar noon, monotonic night cooling."""
+        """Minimum shortly after sunrise, maximum after solar noon, monotonic night cooling."""
         from custom_components.local_weather_forecast import solar
         lat, lon, doy = 48.7, 21.25, 333
         noon = solar.solar_noon_utc(lon, doy)
@@ -300,9 +300,10 @@ class TestSolarGeometry:
         sunrise = noon - day / 2
         sunset = noon + day / 2
         lag = solar.peak_lag_hours(day)
+        t_min = sunrise + solar.MIN_TEMP_LAG_H
 
-        assert solar.diurnal_position(sunrise + 0.01, lat, lon, doy) < 0.02
-        assert solar.diurnal_position(noon + lag, lat, lon, doy) > 0.99
+        assert solar.diurnal_position(t_min + 0.01, lat, lon, doy) < 0.02
+        assert solar.diurnal_position(noon + lag + solar.MIN_TEMP_LAG_H / 2, lat, lon, doy) > 0.99
         night = [solar.diurnal_position((sunset + h) % 24, lat, lon, doy) for h in range(0, 15)]
         assert all(a >= b for a, b in zip(night, night[1:]))
         # Fast early-night cooling: more than half of the drop in the first 6 h

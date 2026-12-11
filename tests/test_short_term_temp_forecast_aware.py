@@ -49,10 +49,11 @@ def test_short_term_temp_sunny_vs_rainy():
     assert sunny_temp > rainy_temp, \
         f"Sunny should be warmer: {sunny_temp}°C vs {rainy_temp}°C"
     
-    # Difference should be meaningful
+    # Difference should be meaningful (the wet codes no longer have an extra
+    # cooling trend: the one-year backtest showed it 1-3 °C too cold)
     difference = sunny_temp - rainy_temp
-    assert difference >= 0.5, \
-        f"Difference should be at least 0.5°C over 6h, got {difference:.1f}°C"
+    assert difference >= 0.2, \
+        f"Difference should be at least 0.2°C over 6h, got {difference:.1f}°C"
     
     print(f"\n✅ Short-term temp uses forecast bias correctly!")
 

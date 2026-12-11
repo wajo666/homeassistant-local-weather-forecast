@@ -185,3 +185,25 @@ def test_weather_hourly_has_the_same_hours_for_every_model(count):
     ent._create_hourly_generator = lambda: gen
     forecasts, _ = ent._generate_hourly_with_generator(24)
     assert len(forecasts) == 24
+
+
+# ------------------------------------ rain cooling and morning curve
+def test_rain_cools_dry_air_more_than_saturated_air():
+    from custom_components.local_weather_forecast.combined_model import calculate_weather_aware_temperature
+    kw = {**_KW, "current_hour": 22}
+    dry = calculate_weather_aware_temperature(hour=6, forecast_code=20, **{**kw, "humidity": 50.0})
+    wet = calculate_weather_aware_temperature(hour=6, forecast_code=20, **{**kw, "humidity": 99.0})
+    fair_dry = calculate_weather_aware_temperature(hour=6, forecast_code=8, **{**kw, "humidity": 50.0})
+    fair_wet = calculate_weather_aware_temperature(hour=6, forecast_code=8, **{**kw, "humidity": 99.0})
+    cooling_dry, cooling_wet = fair_dry - dry, fair_wet - wet
+    assert cooling_dry > 1.5
+    assert cooling_wet < 0.5
+
+
+def test_temperature_minimum_comes_after_sunrise():
+    from custom_components.local_weather_forecast import solar
+    lat, lon, doy = 48.72, 21.25, 349  # sunrise ~06:25 UTC
+    curve = {h / 4: solar.diurnal_position(h / 4, lat, lon, doy) for h in range(0, 96)}
+    t_min = min(curve, key=curve.get)
+    sunrise_utc = 12.0 - solar.day_length_hours(lat, doy) / 2 - lon / 15 - solar.equation_of_time_min(doy) / 60
+    assert sunrise_utc + 0.5 <= t_min <= sunrise_utc + 1.5

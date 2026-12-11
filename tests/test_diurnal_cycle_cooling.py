@@ -186,7 +186,7 @@ def test_full_day_cycle_july():
     three_hours_later = (max_index + 3) % 24
     temp_3h_later = temps[three_hours_later][1]
     
-    assert temp_3h_later < max_temp - 1.0, \
+    assert temp_3h_later <= max_temp - 1.0, \
         f"Temp 3h after max ({temp_3h_later:.1f}°C) should be at least 1°C cooler than max ({max_temp:.1f}°C)"
     
     # Evening (20:00) should be significantly cooler than afternoon (15:00)

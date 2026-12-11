@@ -237,6 +237,7 @@ then refined by humidity:
 
 #### 🌙 Night
 - `sunny` → `clear-night` after sunset
+- Day and night of the forecast hours come from the sun position at your location (any time zone, polar day and polar night); the current hour follows `sun.sun`
 
 ### Real-World Examples
 
@@ -339,7 +340,7 @@ is configured and the **Sager Weathercaster** option is on (default on).
 | Input | Source | Without it |
 |-------|--------|------------|
 | Sea-level pressure + 6 h change | Pressure sensor (from Recorder history after a restart) | Sager waits until 5 h of readings exist (`sager_status: warming_up`) |
-| Wind direction + 6 h change | Wind direction sensor | Sager is not used (`no_wind_direction`) |
+| Wind direction + 6 h change | Wind direction sensor (mean of the last 30 min; a new compass point only 10° past the sector edge, so a wavering vane does not flip the forecast) | Sager is not used (`no_wind_direction`) |
 | Calm (no wind) | Wind speed sensor (< 0.3 m/s) | Wind is never treated as calm |
 | Sky | Rain sensor (raining) → measured cloud cover (solar sensor) → weather entity condition → rough sky from pressure | — |
 
@@ -389,22 +390,27 @@ Negretti & Zambra, Enhanced):
 
 | Component | How it works |
 |-----------|--------------|
-| **Daily curve** | Solar geometry for your latitude/longitude and date (declination, equation of time). Minimum at sunrise, maximum 1–2.5 h after solar noon, fast cooling after sunset that slows towards morning (Parton & Logan model). |
+| **Daily curve** | Solar geometry for your latitude/longitude and date (declination, equation of time). Minimum about 1 h after sunrise (the low morning sun warms the ground first), maximum 1.5–3 h after solar noon, fast cooling after sunset that slows towards morning (Parton & Logan model). |
 | **Day/night range** | Typical range from the noon sun height (≈4 °C mid-latitude winter, ≈7 °C summer), scaled by sky cover, humidity and wind: clear calm nights cool much more than cloudy windy ones. |
 | **Sky cover** | Measured by the solar radiation sensor for the next hours, then taken from the forecast model. |
 | **Nowcast** | The part of the measured 1-hour trend that the daily curve does not explain (front, clouds arriving or clearing) steers the first 2–3 hours. |
 | **Dew point limit** | At night the temperature is not forecast much below the dew point (dew/frost/fog release heat). |
 | **Fine-weather tendency** | High pressure warms in summer but cools in winter (low sun cannot balance the night-time heat loss). |
+| **Precipitation cooling** | Rain, showers and storms in the forecast cool the air towards its wet-bulb temperature (a lot in dry air, almost nothing in saturated air), building up over about 3 hours. Unsettled and wet forecasts have no other cooling trend. |
+| **Continuous curve** | Each hour continues the previous one, so the curve does not jump when the forecast code changes from one hour to the next. |
 | **Days 2–3** | Gradually pulled towards the mean daily max/min of your station's last 14 days (Home Assistant long-term statistics), because pressure-based forecasts lose skill beyond ~24 h. |
 
 ### 🧠 Forecast Verification (Self-Calibration)
 
 Every hour the integration stores its hourly temperature forecast and later
 compares it with the measured temperature. The mean error is learned per lead
-time (1–3 h, 4–6 h, 7–12 h, 13–24 h) and hour of day, and subtracted from new
+time (1–3 h, 4–6 h, 7–12 h, 13–24 h, interpolated between them so there is no
+step at their edges) and hour of day, and subtracted from new
 forecasts once enough samples exist (≈10 per bucket, i.e. after a few days).
-This adapts the forecast to your microclimate and sensor placement. Statistics
-are kept per forecast model and survive restarts.
+This adapts the forecast to your microclimate and sensor placement. The dew point
+of a corrected hour is kept and its relative humidity recomputed for the
+corrected temperature. Statistics are kept per forecast model and survive
+restarts, so after switching the model its correction is learned anew.
 
 Weather entity attributes:
 
