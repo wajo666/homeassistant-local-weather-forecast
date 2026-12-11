@@ -22,7 +22,7 @@
           "elevation": "Your location's elevation in meters above sea level (used to calculate sea level pressure from station pressure).",
           "pressure_type": "Select whether your sensor provides absolute station pressure (QFE) or relative sea level pressure (QNH). Most sensors provide absolute pressure.",
           "hemisphere": "Your hemisphere for seasonal weather adjustments. Auto-detected from Home Assistant location (latitude >= 0 = North, < 0 = South).",
-          "forecast_model": "Choose forecast algorithm: Enhanced (combines both, recommended), Zambretti (classic, optimized for rising/falling pressure), or Negretti-Zambra (slide rule method, conservative)."
+          "forecast_model": "Choose forecast algorithm: Enhanced (combines both, recommended), Zambretti (classic, optimized for rising/falling pressure), or Negretti-Zambra (slide rule method, conservative). Sager Weathercaster uses wind direction and pressure (needs a wind direction sensor)."
         }
       }
     },
@@ -30,7 +30,8 @@
       "sensor_not_found": "Sensor entity not found. Please check the entity ID.",
       "invalid_elevation": "Elevation must be between 0 and 9000 meters.",
       "sensor_validation_error": "Error validating sensor. The sensor may have been removed or is temporarily unavailable.",
-      "update_failed": "Failed to update configuration. Please try again."
+      "update_failed": "Failed to update configuration. Please try again.",
+      "sager_needs_wind_direction": "The Sager model needs a wind direction sensor and the Sager Weathercaster option turned on."
     },
     "abort": {
       "already_configured": "This pressure sensor is already configured."
@@ -65,7 +66,7 @@
           "rain_rate_sensor": "Precipitation rate sensor (mm/h or in/h). device_class='precipitation_intensity': full support — rainy + pouring. device_class='precipitation' (mm/in accumulation, e.g. Netatmo, Ecowitt): basic support — rainy only, no pouring. For full support with accumulation sensors create a template sensor (see README). (optional)",
           "solar_radiation_sensor": "Solar radiation sensor for cloudiness detection and feels-like temperature. Supports W/m², lux - automatically converted (optional)",
           "hemisphere": "Your hemisphere for seasonal weather adjustments. Auto-detected from Home Assistant location (latitude >= 0 = North, < 0 = South).",
-          "forecast_model": "Choose forecast algorithm: Enhanced (combines both, recommended), Zambretti (classic, optimized for rising/falling pressure), or Negretti-Zambra (slide rule method, conservative).",
+          "forecast_model": "Choose forecast algorithm: Enhanced (combines both, recommended), Zambretti (classic, optimized for rising/falling pressure), or Negretti-Zambra (slide rule method, conservative). Sager Weathercaster uses wind direction and pressure (needs a wind direction sensor).",
           "language": "Select the language for forecast text output. Overrides the Home Assistant system language.",
           "enable_weather_entity": "Create a weather entity that can be used in weather cards and automations",
           "enable_sager": "Third forecast model in Enhanced: uses wind direction and its change over 6 h. Needs a wind direction sensor, otherwise it is not used."
@@ -76,7 +77,8 @@
       "sensor_not_found": "Sensor entity not found. Please check the entity ID.",
       "invalid_elevation": "Elevation must be between 0 and 9000 meters.",
       "sensor_validation_error": "Error validating sensor. The sensor may have been removed or is temporarily unavailable.",
-      "update_failed": "Failed to update configuration. Please try again."
+      "update_failed": "Failed to update configuration. Please try again.",
+      "sager_needs_wind_direction": "The Sager model needs a wind direction sensor and the Sager Weathercaster option turned on."
     }
   }
 }

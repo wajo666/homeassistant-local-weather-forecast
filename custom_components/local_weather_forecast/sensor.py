@@ -28,8 +28,10 @@ from homeassistant.util import dt as dt_util
 from .const import (
     VERSION,
     CONF_ELEVATION,
+    CONF_ENABLE_SAGER,
     CONF_HEMISPHERE,
     CONF_LATITUDE,
+    DEFAULT_ENABLE_SAGER,
     DEFAULT_LATITUDE,
     CONF_HUMIDITY_SENSOR,
     CONF_PRESSURE_TYPE,
@@ -90,11 +92,13 @@ from .language import (
     get_convective_risk_text,
 )
 from .sager import (
+    ensemble_sager_vote,
     entry_sager_forecast,
     get_sager_tracker,
     models_used,
     sager_attributes,
     sager_condition_from_pressure,
+    sager_model_current,
 )
 from .combined_model import (
     calculate_combined_forecast,
@@ -197,6 +201,8 @@ async def async_setup_entry(
         LocalForecastEnhancedSensor(hass, config_entry),
         LocalForecastRainProbabilitySensor(hass, config_entry),
     ]
+    if sager_detail_enabled({**config_entry.data, **config_entry.options}):
+        entities.append(LocalForecastSagerDetailSensor(hass, config_entry))
 
     async_add_entities(entities, False)
 
@@ -212,6 +218,73 @@ def _parse_history_timestamp(value: str) -> datetime:
     if ts.tzinfo is None:
         ts = ts.replace(tzinfo=dt_util.get_default_time_zone())
     return dt_util.as_utc(ts)
+
+
+class _SagerSkyMixin:
+    """Sager forecast for sensors (needs self.hass and self.config_entry)."""
+
+    def _sager_latitude(self) -> float:
+        data = {**self.config_entry.data, **self.config_entry.options}
+        latitude = data.get(CONF_LATITUDE)
+        if latitude is None:
+            latitude = getattr(getattr(self.hass, "config", None), "latitude", None) or DEFAULT_LATITUDE
+        return latitude
+
+    def _sager_forecast(self, weather_state, p0: float | None, now=None):
+        """Sager forecast with the best available sky state.
+
+        Sky: rain sensor (raining) > LWF weather entity (measured cloud cover,
+        else its condition) > rough sky from sea-level pressure.
+        """
+        data = {**self.config_entry.data, **self.config_entry.options}
+        raining = False
+        if rain_id := data.get(CONF_RAIN_RATE_SENSOR):
+            rain_state = self.hass.states.get(rain_id)
+            if rain_state is not None:
+                try:
+                    raining = float(rain_state.state) > 0
+                except (TypeError, ValueError):
+                    raining = False
+        if weather_state is not None and weather_state.state not in ("unknown", "unavailable"):
+            cloud = weather_state.attributes.get("cloud_coverage")
+            condition, condition_source = weather_state.state, "condition"
+        else:
+            cloud = None
+            if p0 is None:
+                p0 = get_sager_tracker(self.hass, self.config_entry.entry_id).latest_pressure
+            condition, condition_source = sager_condition_from_pressure(p0), "pressure"
+        latitude = self._sager_latitude()
+        return entry_sager_forecast(
+            self.hass,
+            self.config_entry.entry_id,
+            data,
+            now or dt_util.utcnow(),
+            latitude,
+            cloud_cover=cloud,
+            raining=raining,
+            condition=condition,
+            condition_source=condition_source,
+        )
+
+
+    def _sager_state(self, now=None):
+        """Sager forecast from the LWF weather entity and pressure sensor."""
+        weather_state = self.hass.states.get(
+            resolve_entity_id(self.hass, "weather.local_weather_forecast_weather")
+        )
+        p0 = None
+        p_state = self.hass.states.get(resolve_entity_id(self.hass, "sensor.local_forecast_pressure"))
+        if p_state is not None:
+            try:
+                p0 = float(p_state.state)
+            except (TypeError, ValueError):
+                p0 = None
+        return self._sager_forecast(weather_state, p0, now=now)
+
+
+def sager_detail_enabled(data) -> bool:
+    """Whether the Sager detail sensor is created for this config."""
+    return bool(data.get(CONF_ENABLE_SAGER, DEFAULT_ENABLE_SAGER))
 
 
 class LocalWeatherForecastEntity(RestoreEntity, SensorEntity):
@@ -1741,6 +1814,66 @@ class LocalForecastZambrettiDetailSensor(LocalWeatherForecastEntity):
         return self._attributes
 
 
+class LocalForecastSagerDetailSensor(_SagerSkyMixin, LocalWeatherForecastEntity):
+    """Sager Weathercaster forecast detail sensor."""
+
+    def __init__(self, hass: HomeAssistant, config_entry: ConfigEntry) -> None:
+        """Initialize the sensor."""
+        super().__init__(hass, config_entry)
+        self._attr_unique_id = "local_forecast_sager_detail"
+        self._attr_name = "Local forecast Sager detail"
+        self._attr_icon = "mdi:weather-windy"
+        self._state = None
+        self._attributes = {}
+
+    async def async_added_to_hass(self) -> None:
+        """Follow the main sensor (it feeds the Sager tracker)."""
+        await super().async_added_to_hass()
+        self.async_on_remove(
+            async_track_state_change_event(
+                self.hass,
+                [self._get_main_sensor_id()],
+                self._handle_main_update,
+            )
+        )
+        await self.async_update()
+        self.async_write_ha_state()
+
+    async def _handle_main_update(self, event) -> None:
+        await self._throttled_update(self.async_update, throttle=False)
+
+    async def async_update(self, now=None) -> None:
+        """Recompute the Sager forecast."""
+        result, status, sky_source = self._sager_state(now=now)
+        attrs = sager_attributes(
+            result,
+            status,
+            sky_source,
+            self._sager_latitude(),
+            get_language_index(self.hass),
+            get_sager_tracker(self.hass, self.config_entry.entry_id).latest_wind_speed,
+        )
+        forecast = attrs["forecast_sager"]
+        self._state = forecast[0] if forecast else None
+        self._attributes = {
+            "letter": result.letter if result is not None else None,
+            "code": result.code if result is not None else None,
+            "wind_forecast": attrs["sager_wind_forecast"],
+            "status": status,
+            "sky_source": sky_source,
+        }
+
+    @property
+    def native_value(self) -> str | None:
+        """Return the Sager forecast text."""
+        return self._state
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Return the state attributes."""
+        return self._attributes
+
+
 class LocalForecastNegZamDetailSensor(LocalWeatherForecastEntity):
     """Negretti & Zambra forecast detail sensor."""
 
@@ -1986,7 +2119,7 @@ class LocalForecastNegZamDetailSensor(LocalWeatherForecastEntity):
 # ==============================================================================
 
 
-class LocalForecastEnhancedSensor(LocalWeatherForecastEntity):
+class LocalForecastEnhancedSensor(_SagerSkyMixin, LocalWeatherForecastEntity):
     """Enhanced forecast sensor combining algorithms with modern sensors."""
 
     def __init__(self, hass: HomeAssistant, config_entry: ConfigEntry) -> None:
@@ -2076,47 +2209,6 @@ class LocalForecastEnhancedSensor(LocalWeatherForecastEntity):
     def _get_atmosphere_stability(self, wind_speed: float, gust_ratio: float | None) -> str:
         """Determine atmospheric stability based on wind speed and gust ratio."""
         return get_atmosphere_stability(wind_speed, gust_ratio)
-
-    def _sager_latitude(self) -> float:
-        data = {**self.config_entry.data, **self.config_entry.options}
-        latitude = data.get(CONF_LATITUDE)
-        if latitude is None:
-            latitude = getattr(getattr(self.hass, "config", None), "latitude", None) or DEFAULT_LATITUDE
-        return latitude
-
-    def _sager_forecast(self, weather_state, p0: float | None, now=None):
-        """Sager forecast with the best available sky state.
-
-        Sky: rain sensor (raining) > LWF weather entity (measured cloud cover,
-        else its condition) > rough sky from sea-level pressure.
-        """
-        data = {**self.config_entry.data, **self.config_entry.options}
-        raining = False
-        if rain_id := data.get(CONF_RAIN_RATE_SENSOR):
-            rain_state = self.hass.states.get(rain_id)
-            if rain_state is not None:
-                try:
-                    raining = float(rain_state.state) > 0
-                except (TypeError, ValueError):
-                    raining = False
-        if weather_state is not None and weather_state.state not in ("unknown", "unavailable"):
-            cloud = weather_state.attributes.get("cloud_coverage")
-            condition, condition_source = weather_state.state, "condition"
-        else:
-            cloud = None
-            condition, condition_source = sager_condition_from_pressure(p0), "pressure"
-        latitude = self._sager_latitude()
-        return entry_sager_forecast(
-            self.hass,
-            self.config_entry.entry_id,
-            data,
-            now or dt_util.utcnow(),
-            latitude,
-            cloud_cover=cloud,
-            raining=raining,
-            condition=condition,
-            condition_source=condition_source,
-        )
 
     async def async_update(self) -> None:
         """Update the enhanced forecast."""
@@ -2290,14 +2382,7 @@ class LocalForecastEnhancedSensor(LocalWeatherForecastEntity):
             )
 
         # Sager Weathercaster (third vote in the Enhanced model)
-        sager_p0 = None
-        sager_p_state = self.hass.states.get(resolve_entity_id(self.hass, "sensor.local_forecast_pressure"))
-        if sager_p_state is not None:
-            try:
-                sager_p0 = float(sager_p_state.state)
-            except (TypeError, ValueError):
-                sager_p0 = None
-        sager_result, sager_status, sager_sky = self._sager_forecast(weather_entity, sager_p0)
+        sager_result, sager_status, sager_sky = self._sager_state()
         sager_code = sager_result.code if sager_result is not None else None
 
         # Build enhanced forecast text
@@ -2355,7 +2440,7 @@ class LocalForecastEnhancedSensor(LocalWeatherForecastEntity):
                 current_pressure=current_pressure,
                 pressure_change=pressure_change,
                 source="EnhancedSensor",
-                sager_code=sager_code,
+                sager_code=ensemble_sager_vote(forecast_model, sager_code),
             )
 
             # Get forecast text from selected model
@@ -2366,6 +2451,12 @@ class LocalForecastEnhancedSensor(LocalWeatherForecastEntity):
                 zambretti_weight=zambretti_weight,
                 lang_index=get_language_index(self.hass)
             )
+
+            # Sager model: Sager's own forecast while it runs (else Z+N mean)
+            if sager_current := sager_model_current(
+                forecast_model, sager_result, get_language_index(self.hass)
+            ):
+                base_text, export_forecast_num = sager_current
 
         # Get convective storm risk (búrka)
         convective_risk = "none"

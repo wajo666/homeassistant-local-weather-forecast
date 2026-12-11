@@ -307,6 +307,11 @@ class SagerTracker:
         _LOGGER.debug("Sager bootstrap: %d samples from the recorder", len(pressures))
 
     @property
+    def latest_pressure(self) -> float | None:
+        """Last sea-level pressure (hPa) fed to the tracker."""
+        return self._samples[-1][1] if self._samples else None
+
+    @property
     def latest_wind_speed(self) -> float | None:
         """Last measured wind speed (m/s), if a wind speed sensor feeds it."""
         return self._samples[-1][3] if self._samples else None
@@ -474,4 +479,21 @@ def models_used(forecast_model: str, sager_running: bool) -> list[str]:
         return ["zambretti"]
     if forecast_model == "negretti":
         return ["negretti"]
+    if forecast_model == "sager":
+        # The Sager model falls back to the Zambretti + Negretti mean
+        return ["sager"] if sager_running else ["zambretti", "negretti"]
     return ["zambretti", "negretti"] + (["sager"] if sager_running else [])
+
+
+def ensemble_sager_vote(forecast_model: str, sager_code: int | None) -> int | None:
+    """Sager code for the Zambretti + Negretti ensemble (Enhanced model only)."""
+    return sager_code if forecast_model == "enhanced" else None
+
+
+def sager_model_current(
+    forecast_model: str, result: SagerResult | None, lang_index: int
+) -> tuple[str, int] | None:
+    """(text, code) shown by the Sager model; None = use the Z+N mean instead."""
+    if forecast_model != "sager" or result is None or result.code is None:
+        return None
+    return sager_text(result.letter, lang_index), result.code

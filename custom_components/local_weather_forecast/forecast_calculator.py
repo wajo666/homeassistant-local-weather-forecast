@@ -21,6 +21,7 @@ from .const import (
     FORECAST_MODEL_ZAMBRETTI,
     FORECAST_MODEL_NEGRETTI,
     FORECAST_MODEL_ENHANCED,
+    FORECAST_MODEL_SAGER,
     PRESSURE_TREND_FALLING,
     PRESSURE_TREND_RISING,
 )
@@ -697,7 +698,9 @@ class HourlyForecastGenerator:
             negretti_letter = None
             negretti_num = None
 
-            if self.forecast_model in (FORECAST_MODEL_NEGRETTI, FORECAST_MODEL_ENHANCED):
+            if self.forecast_model in (
+                FORECAST_MODEL_NEGRETTI, FORECAST_MODEL_ENHANCED, FORECAST_MODEL_SAGER
+            ):
                 try:
                     from .negretti_zambra import calculate_negretti_zambra_forecast
                     from .language import get_language_index
@@ -729,6 +732,24 @@ class HourlyForecastGenerator:
                 forecast_letter = negretti_letter
                 forecast_num = negretti_num
                 _LOGGER.debug(f"Using Negretti-Zambra forecast: {negretti_letter}")
+            elif self.forecast_model == FORECAST_MODEL_SAGER:
+                if self.sager_code is not None and hour_offset <= SAGER_MAX_LEAD_HOURS:
+                    forecast_num = self.sager_code
+                elif negretti_num is not None:
+                    # No Sager forecast (warming up / beyond 24 h): Z+N mean
+                    from .combined_model import calculate_combined_forecast_with_time
+
+                    forecast_num = calculate_combined_forecast_with_time(
+                        zambretti_result=["", zambretti_num],
+                        negretti_result=["", negretti_num],
+                        current_pressure=issue_pressure,
+                        pressure_change=pressure_change,
+                        hours_ahead=hour_offset,
+                        source=f"HourlyForecast_sager_fallback_h{hour_offset}",
+                    )[0]
+                else:
+                    forecast_num = zambretti_num
+                forecast_letter = forecast_code_to_letter(forecast_num)
             else:  # FORECAST_MODEL_ENHANCED - use combined_model.py
                 if hour_offset == 0:
                     # ═══════════════════════════════════════

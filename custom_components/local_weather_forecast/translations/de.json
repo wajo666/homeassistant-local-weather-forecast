@@ -22,7 +22,7 @@
           "elevation": "Höhe Ihres Standorts in Metern über dem Meeresspiegel (zur Berechnung des Drucks auf Meereshöhe).",
           "pressure_type": "Wählen Sie, ob Ihr Sensor absoluten Stationsdruck (QFE) oder relativen Meereshöhendruck (QNH) liefert. Die meisten Sensoren liefern absoluten Druck.",
           "hemisphere": "Ihre Hemisphäre für saisonale Wetteranpassungen. Automatisch erkannt aus Home Assistant Position (Breitengrad >= 0 = Nord, < 0 = Süd).",
-          "forecast_model": "Wählen Sie Vorhersagealgorithmus: Enhanced (kombiniert beide, empfohlen), Zambretti (klassisch, optimiert für steigenden/fallenden Druck), oder Negretti-Zambra (Rechenschiebermethode, konservativ)."
+          "forecast_model": "Wählen Sie Vorhersagealgorithmus: Enhanced (kombiniert beide, empfohlen), Zambretti (klassisch, optimiert für steigenden/fallenden Druck), oder Negretti-Zambra (Rechenschiebermethode, konservativ). Sager Weathercaster nutzt Windrichtung und Luftdruck (benötigt einen Windrichtungssensor)."
         }
       }
     },
@@ -30,7 +30,8 @@
       "sensor_not_found": "Sensor-Entität nicht gefunden. Bitte überprüfen Sie die Entitäts-ID.",
       "invalid_elevation": "Die Höhe muss zwischen 0 und 9000 Metern liegen.",
       "sensor_validation_error": "Fehler beim Validieren des Sensors. Der Sensor wurde möglicherweise entfernt oder ist vorübergehend nicht verfügbar.",
-      "update_failed": "Konfigurationsaktualisierung fehlgeschlagen. Bitte versuchen Sie es erneut."
+      "update_failed": "Konfigurationsaktualisierung fehlgeschlagen. Bitte versuchen Sie es erneut.",
+      "sager_needs_wind_direction": "Das Sager-Modell benötigt einen Windrichtungssensor und die aktivierte Option Sager Weathercaster."
     },
     "abort": {
       "already_configured": "Dieser Drucksensor ist bereits konfiguriert."
@@ -65,7 +66,7 @@
           "rain_rate_sensor": "Niederschlagsintensitätssensor (mm/h oder in/h). device_class='precipitation_intensity': volle Unterstützung — rainy + pouring. device_class='precipitation' (mm/in Akkumulation, z.B. Netatmo, Ecowitt): Basisunterstützung — nur rainy, kein pouring. Für volle Unterstützung mit Akkumulationssensoren einen Template-Sensor erstellen (siehe README). (optional)",
           "solar_radiation_sensor": "Solarstrahlungssensor für Wolkenerkennung und gefühlte Temperatur. Unterstützt W/m², lux - automatisch konvertiert (optional)",
           "hemisphere": "Ihre Hemisphäre für saisonale Wetteranpassungen. Automatisch erkannt aus Home Assistant Position (Breitengrad >= 0 = Nord, < 0 = Süd).",
-          "forecast_model": "Wählen Sie Vorhersagealgorithmus: Enhanced (kombiniert beide, empfohlen), Zambretti (klassisch, optimiert für steigenden/fallenden Druck), oder Negretti-Zambra (Rechenschiebermethode, konservativ).",
+          "forecast_model": "Wählen Sie Vorhersagealgorithmus: Enhanced (kombiniert beide, empfohlen), Zambretti (klassisch, optimiert für steigenden/fallenden Druck), oder Negretti-Zambra (Rechenschiebermethode, konservativ). Sager Weathercaster nutzt Windrichtung und Luftdruck (benötigt einen Windrichtungssensor).",
           "language": "Wählen Sie die Sprache für den Vorhersagetext. Überschreibt die Home Assistant Systemsprache.",
           "enable_weather_entity": "Erstellen Sie eine Wetter-Entität für Wetterkarten und Automatisierungen",
           "enable_sager": "Drittes Vorhersagemodell in Enhanced: nutzt die Windrichtung und ihre Änderung über 6 h. Benötigt einen Windrichtungssensor, sonst wird es nicht verwendet."
@@ -76,7 +77,8 @@
       "sensor_not_found": "Sensor nicht gefunden. Bitte überprüfen Sie die Entitäts-ID.",
       "invalid_elevation": "Die Höhe muss zwischen 0 und 9000 Metern liegen.",
       "sensor_validation_error": "Fehler beim Validieren des Sensors. Der Sensor wurde möglicherweise entfernt oder ist vorübergehend nicht verfügbar.",
-      "update_failed": "Konfigurationsaktualisierung fehlgeschlagen. Bitte versuchen Sie es erneut."
+      "update_failed": "Konfigurationsaktualisierung fehlgeschlagen. Bitte versuchen Sie es erneut.",
+      "sager_needs_wind_direction": "Das Sager-Modell benötigt einen Windrichtungssensor und die aktivierte Option Sager Weathercaster."
     }
   }
 }

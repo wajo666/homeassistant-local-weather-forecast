@@ -44,6 +44,7 @@ PRESSURE_TYPE_RELATIVE: Final = "relative"  # QNH - Sea level pressure
 FORECAST_MODEL_ZAMBRETTI: Final = "zambretti"  # Original Zambretti algorithm
 FORECAST_MODEL_NEGRETTI: Final = "negretti"    # Negretti & Zambra slide rule algorithm
 FORECAST_MODEL_ENHANCED: Final = "enhanced"    # Dynamic weighting: adapts based on pressure change rate (best accuracy)
+FORECAST_MODEL_SAGER: Final = "sager"          # v3.2.0+ Sager Weathercaster (needs wind direction sensor)
 
 # Defaults
 DEFAULT_ELEVATION: Final = 0

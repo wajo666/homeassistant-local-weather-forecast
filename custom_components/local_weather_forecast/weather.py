@@ -100,6 +100,7 @@ from .const import (
     VERSION,
     FORECAST_MODEL_ENHANCED,
     FORECAST_MODEL_NEGRETTI,
+    FORECAST_MODEL_SAGER,
     FORECAST_MODEL_ZAMBRETTI,
     GRAVITY_CONSTANT,
     KELVIN_OFFSET,
@@ -2009,7 +2010,7 @@ class LocalWeatherForecastWeather(WeatherEntity):
 
     def _sager_vote(self, forecast_model: str, now=None) -> int | None:
         """Sager code for the forecast ensemble (None = Sager does not vote)."""
-        if forecast_model != FORECAST_MODEL_ENHANCED:
+        if forecast_model not in (FORECAST_MODEL_ENHANCED, FORECAST_MODEL_SAGER):
             return None
         result, _status, _source = self._sager_forecast(now)
         return result.code if result is not None else None

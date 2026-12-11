@@ -22,7 +22,7 @@
           "elevation": "L'altitudine della tua posizione in metri (per calcolare la pressione al livello del mare).",
           "pressure_type": "Seleziona se il tuo sensore fornisce pressione assoluta della stazione (QFE) o pressione relativa al livello del mare (QNH). La maggior parte dei sensori fornisce pressione assoluta.",
           "hemisphere": "Il tuo emisfero per adattamenti stagionali meteo. Rilevato automaticamente dalla posizione Home Assistant (latitudine >= 0 = Nord, < 0 = Sud).",
-          "forecast_model": "Scegli algoritmo di previsione: Enhanced (combina entrambi, consigliato), Zambretti (classico, ottimizzato per pressione crescente/calante), o Negretti-Zambra (metodo regolo calcolatore, conservativo)."
+          "forecast_model": "Scegli algoritmo di previsione: Enhanced (combina entrambi, consigliato), Zambretti (classico, ottimizzato per pressione crescente/calante), o Negretti-Zambra (metodo regolo calcolatore, conservativo). Sager Weathercaster usa direzione del vento e pressione (richiede un sensore di direzione del vento)."
         }
       }
     },
@@ -30,7 +30,8 @@
       "sensor_not_found": "Sensore non trovato. Controlla l'ID dell'entità.",
       "invalid_elevation": "L'altitudine deve essere tra 0 e 9000 metri.",
       "sensor_validation_error": "Errore di validazione sensore. Il sensore potrebbe essere stato rimosso o temporaneamente non disponibile.",
-      "update_failed": "Aggiornamento configurazione fallito. Riprova."
+      "update_failed": "Aggiornamento configurazione fallito. Riprova.",
+      "sager_needs_wind_direction": "Il modello Sager richiede un sensore di direzione del vento e l'opzione Sager Weathercaster attiva."
     },
     "abort": {
       "already_configured": "Questo sensore di pressione è già configurato."
@@ -65,7 +66,7 @@
           "rain_rate_sensor": "Sensore intensità precipitazioni (mm/h o in/h). device_class='precipitation_intensity': supporto completo — rainy + pouring. device_class='precipitation' (accumulo mm/in, es. Netatmo, Ecowitt): supporto base — solo rainy, nessun pouring. Per supporto completo con sensori ad accumulo creare un sensore template (vedi README). (opzionale)",
           "solar_radiation_sensor": "Sensore radiazione solare (W/m² o lux - conversione automatica) per rilevamento accurato nuvolosità e temperatura percepita (opzionale)",
           "hemisphere": "Il tuo emisfero per adattamenti stagionali meteo. Rilevato automaticamente dalla posizione Home Assistant (latitudine >= 0 = Nord, < 0 = Sud).",
-          "forecast_model": "Scegli algoritmo di previsione: Enhanced (combina entrambi, consigliato), Zambretti (classico, ottimizzato per pressione crescente/calante), o Negretti-Zambra (metodo regolo calcolatore, conservativo).",
+          "forecast_model": "Scegli algoritmo di previsione: Enhanced (combina entrambi, consigliato), Zambretti (classico, ottimizzato per pressione crescente/calante), o Negretti-Zambra (metodo regolo calcolatore, conservativo). Sager Weathercaster usa direzione del vento e pressione (richiede un sensore di direzione del vento).",
           "language": "Seleziona la lingua per il testo delle previsioni. Sostituisce la lingua di sistema di Home Assistant.",
           "enable_weather_entity": "Crea un'entità meteo utilizzabile nelle schede meteo e nelle automazioni",
           "enable_sager": "Terzo modello di previsione in Enhanced: usa la direzione del vento e la sua variazione in 6 h. Richiede un sensore di direzione del vento, altrimenti non viene usato."
@@ -74,7 +75,8 @@
     },
     "error": {
       "sensor_not_found": "Sensore non trovato. Controlla l'ID dell'entità.",
-      "invalid_elevation": "L'altitudine deve essere tra 0 e 9000 metri."
+      "invalid_elevation": "L'altitudine deve essere tra 0 e 9000 metri.",
+      "sager_needs_wind_direction": "Il modello Sager richiede un sensore di direzione del vento e l'opzione Sager Weathercaster attiva."
     }
   }
 }

@@ -22,7 +22,7 @@
           "elevation": "Nadmorská výška vášho miesta v metroch (na prepočet tlaku na hladinu mora).",
           "pressure_type": "Vyberte, či váš senzor poskytuje absolútny staničný tlak (QFE) alebo relatívny tlak na hladinu mora (QNH). Väčšina senzorov poskytuje absolútny tlak.",
           "hemisphere": "Vaša hemisféra pre sezónne úpravy počasia. Automaticky detekované z polohy Home Assistant (zemepisná šírka >= 0 = Sever, < 0 = Juh).",
-          "forecast_model": "Vyberte algoritmus predpovede: Enhanced (kombinuje oba, odporúčané), Zambretti (klasický, optimalizovaný pre stúpajúci/klesajúci tlak), alebo Negretti-Zambra (metóda posuvného pravítka, konzervatívny)."
+          "forecast_model": "Vyberte algoritmus predpovede: Enhanced (kombinuje oba, odporúčané), Zambretti (klasický, optimalizovaný pre stúpajúci/klesajúci tlak), alebo Negretti-Zambra (metóda posuvného pravítka, konzervatívny). Sager Weathercaster používa smer vetra a tlak (potrebuje senzor smeru vetra)."
         }
       }
     },
@@ -30,7 +30,8 @@
       "sensor_not_found": "Senzor nebol nájdený. Skontrolujte ID entity.",
       "invalid_elevation": "Nadmorská výška musí byť medzi 0 a 9000 metrami.",
       "sensor_validation_error": "Chyba pri validácii senzora. Senzor mohol byť odstránený alebo je dočasne nedostupný.",
-      "update_failed": "Zlyhala aktualizácia konfigurácie. Skúste to znova."
+      "update_failed": "Zlyhala aktualizácia konfigurácie. Skúste to znova.",
+      "sager_needs_wind_direction": "Model Sager potrebuje senzor smeru vetra a zapnutú voľbu Sager Weathercaster."
     },
     "abort": {
       "already_configured": "Tento tlakový senzor je už nakonfigurovaný."
@@ -65,7 +66,7 @@
           "rain_rate_sensor": "Senzor intenzity zrážok (mm/h alebo in/h). device_class='precipitation_intensity': plná podpora — rainy + pouring. device_class='precipitation' (mm/in akumulácia, napr. Netatmo, Ecowitt): základná podpora — len rainy, žiadny pouring. Pre plnú podporu s akumulačnými senzormi vytvorte template senzor (viď README). (voliteľné)",
           "solar_radiation_sensor": "Senzor slnečného žiarenia pre detekciu oblačnosti a pocitovú teplotu. Podporuje W/m², lux - automaticky konvertované (voliteľné)",
           "hemisphere": "Vaša hemisféra pre sezónne úpravy počasia. Automaticky detekované z polohy Home Assistant (zemepisná šírka >= 0 = Sever, < 0 = Juh).",
-          "forecast_model": "Vyberte algoritmus predpovede: Enhanced (kombinuje oba, odporúčané), Zambretti (klasický, optimalizovaný pre stúpajúci/klesajúci tlak), alebo Negretti-Zambra (metóda posuvného pravítka, konzervatívny).",
+          "forecast_model": "Vyberte algoritmus predpovede: Enhanced (kombinuje oba, odporúčané), Zambretti (klasický, optimalizovaný pre stúpajúci/klesajúci tlak), alebo Negretti-Zambra (metóda posuvného pravítka, konzervatívny). Sager Weathercaster používa smer vetra a tlak (potrebuje senzor smeru vetra).",
           "language": "Vyberte jazyk pre text predpovede. Prepíše systémový jazyk Home Assistant.",
           "enable_weather_entity": "Vytvorte weather entitu ktorú možno použiť v kartách počasia a automatizáciách",
           "enable_sager": "Tretí predpovedný model v Enhanced: používa smer vetra a jeho zmenu za 6 h. Potrebuje senzor smeru vetra, inak sa nepoužije."
@@ -76,7 +77,8 @@
       "sensor_not_found": "Senzor nebol nájdený. Skontrolujte ID entity.",
       "invalid_elevation": "Nadmorská výška musí byť medzi 0 a 9000 metrami.",
       "sensor_validation_error": "Chyba pri validácii senzora. Senzor mohol byť odstránený alebo je dočasne nedostupný.",
-      "update_failed": "Zlyhala aktualizácia konfigurácie. Skúste to znova."
+      "update_failed": "Zlyhala aktualizácia konfigurácie. Skúste to znova.",
+      "sager_needs_wind_direction": "Model Sager potrebuje senzor smeru vetra a zapnutú voľbu Sager Weathercaster."
     }
   }
 }

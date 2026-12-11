@@ -38,6 +38,7 @@ from .const import (
     DOMAIN,
     FORECAST_MODEL_ENHANCED,
     FORECAST_MODEL_NEGRETTI,
+    FORECAST_MODEL_SAGER,
     FORECAST_MODEL_ZAMBRETTI,
     HEMISPHERE_NORTH,
     HEMISPHERE_SOUTH,
@@ -179,6 +180,13 @@ class LocalWeatherForecastConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 _LOGGER.error("Invalid elevation: %s (must be 0-9000m)", elevation)
                 errors[CONF_ELEVATION] = "invalid_elevation"
 
+            # The Sager model needs a wind direction sensor (and Sager enabled)
+            if user_input.get(CONF_FORECAST_MODEL) == FORECAST_MODEL_SAGER and (
+                not user_input.get(CONF_WIND_DIRECTION_SENSOR)
+                or not user_input.get(CONF_ENABLE_SAGER, DEFAULT_ENABLE_SAGER)
+            ):
+                errors[CONF_FORECAST_MODEL] = "sager_needs_wind_direction"
+
             # Auto-detect hemisphere from Home Assistant location if not explicitly provided
             if CONF_HEMISPHERE not in user_input or not user_input.get(CONF_HEMISPHERE):
                 latitude = self.hass.config.latitude
@@ -292,6 +300,10 @@ class LocalWeatherForecastConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                             selector.SelectOptionDict(
                                 value=FORECAST_MODEL_NEGRETTI,
                                 label="Negretti & Zambra - Slide rule algorithm (conservative)"
+                            ),
+                            selector.SelectOptionDict(
+                                value=FORECAST_MODEL_SAGER,
+                                label="Sager Weathercaster - Wind and pressure (needs wind direction sensor)"
                             ),
                         ],
                         mode=selector.SelectSelectorMode.DROPDOWN,
@@ -521,6 +533,13 @@ class LocalWeatherForecastOptionsFlow(config_entries.OptionsFlow):
                 _LOGGER.error("Invalid elevation: %s (must be 0-9000m)", elevation)
                 errors[CONF_ELEVATION] = "invalid_elevation"
 
+            # The Sager model needs a wind direction sensor (and Sager enabled)
+            if user_input.get(CONF_FORECAST_MODEL) == FORECAST_MODEL_SAGER and (
+                not user_input.get(CONF_WIND_DIRECTION_SENSOR)
+                or not user_input.get(CONF_ENABLE_SAGER, DEFAULT_ENABLE_SAGER)
+            ):
+                errors[CONF_FORECAST_MODEL] = "sager_needs_wind_direction"
+
             if not errors:
                 # Clean up empty strings - convert to None for optional fields
                 cleaned_input = user_input.copy()
@@ -684,6 +703,10 @@ class LocalWeatherForecastOptionsFlow(config_entries.OptionsFlow):
                             selector.SelectOptionDict(
                                 value=FORECAST_MODEL_NEGRETTI,
                                 label="Negretti & Zambra - Slide rule algorithm (conservative)"
+                            ),
+                            selector.SelectOptionDict(
+                                value=FORECAST_MODEL_SAGER,
+                                label="Sager Weathercaster - Wind and pressure (needs wind direction sensor)"
                             ),
                         ],
                         mode=selector.SelectSelectorMode.DROPDOWN,
