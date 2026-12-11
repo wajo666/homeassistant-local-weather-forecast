@@ -7,6 +7,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
+## [3.3.0] - 2026-12-11
+
+### Added
+- **Analog forecast** — the weather entity keeps an hourly log of the station's own measurements (up to two years) and looks up the 30 most similar past hours of the same season (pressure, 3-hour tendency, temperature, humidity, wind direction, time of day). The temperature change and hourly rain chance that followed them are blended into the next 24 hours with 50 % weight, separately for temperature and rain, only after 100 checked hours show a smaller error than the current forecast. Attributes `analog_status`, `analog_days`, `analog_verification_samples`, `analog_rain_weight`, `analog_temperature_weight`
+- **Station history import** — on first start the empty log is filled once from up to 365 days of recorder long-term statistics (pressure converted to sea level, rain from the rain rate sensor; wind direction is collected live only)
+- **Rain probability MOS** — with a rain sensor, an online logistic regression per lead time learns from the forecast chance, pressure tendency, humidity, dew point spread, wind direction and cloud cover against the measured rain. It replaces the band calibration only after 200 checked hours and a smaller Brier score. Attributes `rain_mos_samples`, `rain_mos_brier`, `rain_mos_active`
+- **Options** `enable_analog`, `analog_history_import`, `enable_rain_mos` (Configure, default on)
+
+### Fixed
+- **Sager stopped on one missed wind vane reading** — a gap of up to 30 minutes now keeps the last measured direction; a longer gap still shows `no_wind_direction`
+- **Latitude 0° (equator)** was treated as "not set" and replaced by the default latitude
+- **Rain check of the Enhanced sensor's Sager sky** now rejects impossible rain rates (outside the QC range) like the weather entity
+
+
 ## [3.2.1] - 2026-12-11
 
 ### Fixed

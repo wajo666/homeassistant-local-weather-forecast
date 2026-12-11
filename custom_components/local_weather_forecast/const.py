@@ -3,7 +3,7 @@ from typing import Final
 
 DOMAIN: Final = "local_weather_forecast"
 # Keep in sync with manifest.json "version" (used for device sw_version)
-VERSION: Final = "3.2.1"
+VERSION: Final = "3.3.0"
 
 # Configuration keys - Required sensors
 CONF_PRESSURE_SENSOR: Final = "pressure_sensor"

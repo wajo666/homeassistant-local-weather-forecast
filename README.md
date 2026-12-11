@@ -434,6 +434,61 @@ The integration also learns from its own sensors, all offline:
 | `station_wet_day_share` | Share of days with measured precipitation |
 | `pressure_trend_persistence` | How much of a 3-hour tendency continued after 3/6/12/24 h (1 = fully) |
 
+### 📚 Analog Forecast (Station History)
+
+The weather entity keeps an hourly log of your station's own measurements
+(sea-level pressure, 3-hour tendency, temperature, humidity, wind, whether it
+rained, cloud cover) for up to two years. Every hour it looks up the 30 past
+hours that were most similar to now (pressure, tendency, temperature,
+humidity, wind direction and time of day, within ±45 days of today's date in
+any year). What followed them - the temperature change after 3/6/12/24 h and
+how often it rained in each of the next 24 hours - is the analog forecast. It
+knows local effects (valley, coast, lee of a hill) that the general barometer
+rules do not.
+
+- **Inputs:** only your own sensors. Pressure is enough; every other sensor
+  adds a feature. Rain is only used with a rain sensor (no sensor = unknown,
+  never "dry").
+- **History import:** on first start the empty log is filled once with up to
+  365 days of Home Assistant's long-term statistics (`analog_history_import`).
+  This works for sensors with a `state_class`. Wind direction is not imported
+  (hourly means of an angle are meaningless), it is collected live.
+- **Starts after:** 30 days of log for the current season. Until then
+  `analog_status` is `collecting`.
+- **When it changes the forecast:** every analog prediction is checked like
+  the main forecast. The analog gets 50 % weight in the next 24 hours only
+  after 100 checked hours *and* a smaller error than the current forecast
+  for the same hours (temperature: mean absolute error, rain: Brier score).
+  Temperature and rain are judged separately. Until then it only learns.
+- **Off:** `enable_analog` in **Configure**. Needs the weather entity.
+
+| Attribute (weather entity) | Meaning |
+|-----------|---------|
+| `analog_status` | `ok` (analogs found), `collecting` (log too short), `disabled` |
+| `analog_days` | Days in the station log |
+| `analog_verification_samples` | Checked analog temperature predictions |
+| `analog_rain_weight` / `analog_temperature_weight` | Current weight of the analog in the forecast (0 or 0.5) |
+
+### 🎯 Rain Probability MOS
+
+With a rain sensor, a small logistic regression (model output statistics,
+MOS) learns how the forecast rain chance and the current pressure tendency,
+humidity, dew point spread, wind direction and cloud cover relate to the rain
+your gauge measured in that hour. It is trained per lead time (1–3, 4–6, 7–12,
+13–24 h) and forecast model, one step per checked hour. A missing sensor is
+simply left out.
+
+MOS replaces the 10 % band calibration above only after 200 checked hours in
+that lead time *and* a smaller Brier score than the band calibration over the
+last ~500 hours. Otherwise the band calibration stays. Without a rain sensor
+nothing changes. Off: `enable_rain_mos` in **Configure**.
+
+| Attribute (weather entity) | Meaning |
+|-----------|---------|
+| `rain_mos_samples` | Hours MOS has learned from |
+| `rain_mos_brier` | Brier score of MOS (lower is better) |
+| `rain_mos_active` | `true` when MOS gives the shown probability (in at least one lead time) |
+
 ---
 
 ## 🚀 Installation
@@ -489,6 +544,9 @@ Go to **Settings** → **Integrations** → **Local Weather Forecast** → **Con
 - Language of the forecast texts
 - Enable/disable the weather entity
 - Sager Weathercaster on/off (`enable_sager`, default on; needs a wind direction sensor)
+- Analog forecast on/off (`enable_analog`, default on; needs the weather entity)
+- History import for the analog forecast (`analog_history_import`, default on; runs once while the log is empty)
+- Rain probability MOS on/off (`enable_rain_mos`, default on; needs a rain sensor)
 
 | Forecast model | Uses |
 |----------------|------|
