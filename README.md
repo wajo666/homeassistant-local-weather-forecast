@@ -400,6 +400,8 @@ Negretti & Zambra, Enhanced):
 | **Precipitation cooling** | Rain, showers and storms in the forecast cool the air towards its wet-bulb temperature (a lot in dry air, almost nothing in saturated air), building up over about 3 hours. Unsettled and wet forecasts have no other cooling trend. |
 | **Continuous curve** | Each hour continues the previous one, so the curve does not jump when the forecast code changes from one hour to the next. |
 | **Days 2–3** | Gradually pulled towards the mean daily max/min of your station's last 14 days (Home Assistant long-term statistics), because pressure-based forecasts lose skill beyond ~24 h. |
+| **Today's high/low** | The hours already past are measured: the temperature sensor's min/max since local midnight (Home Assistant statistics) is combined with the forecast for the rest of the day. Without statistics the past extremes are estimated from the daily curve. |
+| **Steady days 2–3** | The high/low of the coming days come from the current temperature, so they shifted with the hour they were computed at. Successive forecasts are averaged (lagged average): each hour the shown value moves a fifth of the way to the new forecast; after more than 3 h without an update the new forecast is taken as is. Today is not averaged. |
 
 ### 🧠 Forecast Verification (Self-Calibration)
 

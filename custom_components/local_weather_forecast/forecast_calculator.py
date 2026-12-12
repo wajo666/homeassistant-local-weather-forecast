@@ -1327,6 +1327,65 @@ def _local_dt(value: str) -> datetime:
     return dt_util.as_local(datetime.fromisoformat(value))
 
 
+def today_extremes(
+    rows: list[dict], current: float | None
+) -> tuple[float, float] | None:
+    """Measured (min, max) of today from recorder statistics rows.
+
+    `rows` are statistics periods since local midnight (keys "min"/"max");
+    the current reading covers the period not yet compiled. None when there
+    is nothing measured.
+    """
+    lows = [r["min"] for r in rows if r.get("min") is not None]
+    highs = [r["max"] for r in rows if r.get("max") is not None]
+    if current is not None:
+        lows.append(current)
+        highs.append(current)
+    if not lows or not highs:
+        return None
+    return min(lows), max(highs)
+
+
+class DailyTemperatureSmoother:
+    """Smooth the daily high/low of the coming days between recalculations.
+
+    The day+1/day+2 temperatures follow the current temperature, so they
+    shift with the hour they are computed at (morning runs come out colder,
+    evening runs warmer). Averaging successive forecasts (lagged average
+    forecasting, Hoffman & Kalnay 1983) removes that noise: each update moves
+    the shown value towards the new forecast by ALPHA per hour, whatever the
+    request rate. Today is never smoothed - it is anchored on measurements.
+    """
+
+    ALPHA = 0.2          # share of the new forecast taken per hour
+    MAX_GAP = timedelta(hours=3)  # longer gap: take the new forecast as is
+
+    def __init__(self) -> None:
+        self._state: dict = {}  # local date -> (high, low, time)
+
+    def apply(self, forecasts: list, now: datetime) -> list:
+        today = dt_util.as_local(now).date()
+        out = []
+        for f in forecasts:
+            when = f.get("datetime")
+            day = _local_dt(when).date() if when else None
+            high, low = f.get("temperature"), f.get("templow")
+            if day is None or day <= today or high is None or low is None:
+                out.append(f)
+                continue
+            prev = self._state.get(day)
+            if prev is not None and timedelta(0) <= now - prev[2] <= self.MAX_GAP:
+                hours = (now - prev[2]).total_seconds() / 3600.0
+                k = 1.0 - (1.0 - self.ALPHA) ** hours
+                high = prev[0] + k * (high - prev[0])
+                low = prev[1] + k * (low - prev[1])
+            low = min(low, high)
+            self._state[day] = (high, low, now)
+            out.append({**f, "temperature": round(high, 1), "templow": round(low, 1)})
+        self._state = {d: v for d, v in self._state.items() if d > today}
+        return out
+
+
 class DailyForecastGenerator:
     """Generate daily forecasts by aggregating hourly data."""
 
@@ -1343,6 +1402,7 @@ class DailyForecastGenerator:
         hourly_generator: HourlyForecastGenerator,
         climatology: tuple[float, float] | None = None,
         wet_day_frequency: float | None = None,
+        measured_today: tuple[float, float] | None = None,
     ):
         """Initialize daily forecast generator.
 
@@ -1350,10 +1410,14 @@ class DailyForecastGenerator:
             hourly_generator: Hourly forecast generator instance
             climatology: Optional (mean daily max, mean daily min) of the
                 station's recent days, used for days 2-3
+            measured_today: Optional (min, max) measured since local midnight
+                (see today_extremes); replaces the diurnal estimate for the
+                hours of today that are already past
         """
         self.hourly_generator = hourly_generator
         self.climatology = climatology
         self.wet_day_frequency = wet_day_frequency
+        self.measured_today = measured_today
 
     def _estimate_daily_extremes(
         self, current_temp: float, current_hour: float, longitude: float,
@@ -1477,7 +1541,11 @@ class DailyForecastGenerator:
 
             # For today (day_offset=0), forward-only forecasts miss past extremes
             # (pre-dawn low, afternoon high). Use diurnal model to estimate full-day range.
-            if day_offset == 0:
+            if day_offset == 0 and self.measured_today is not None:
+                # The hours already past were measured: no estimate needed
+                daily_temp_min = round(min(daily_temp_min, self.measured_today[0]), 1)
+                daily_temp_max = round(max(daily_temp_max, self.measured_today[1]), 1)
+            elif day_offset == 0:
                 current_temp = self.hourly_generator.temperature_model.current_temp
                 longitude = self.hourly_generator.longitude
                 cloud_cover = getattr(self.hourly_generator.temperature_model, 'cloud_cover', None)

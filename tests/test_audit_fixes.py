@@ -437,3 +437,116 @@ def test_weather_entity_shares_its_hourly_forecast():
     snap = latest_hourly(w.hass, "e", dt_util.utcnow())
     assert snap is not None and len(snap.hours) == 24
     send.assert_called_once()
+
+
+# ------------------------------------------- daily temperatures
+def _daily_gen(hass, measured=None):
+    from custom_components.local_weather_forecast.forecast_calculator import (
+        DailyForecastGenerator, HourlyForecastGenerator, PressureModel, TemperatureModel, ZambrettiForecaster,
+    )
+    from custom_components.local_weather_forecast.const import FORECAST_MODEL_ZAMBRETTI
+    gen = HourlyForecastGenerator(
+        hass=hass, pressure_model=PressureModel(1015.0, 0.0),
+        temperature_model=TemperatureModel(2.0, 0.0),
+        zambretti=ZambrettiForecaster(hass=hass, latitude=48.7),
+        wind_direction=None, wind_speed=1.0, latitude=48.7, elevation=314.0,
+        current_rain_rate=0.0, forecast_model=FORECAST_MODEL_ZAMBRETTI,
+    )
+    return DailyForecastGenerator(gen, measured_today=measured).generate(3)
+
+
+def test_today_uses_the_measured_extremes(hass):
+    """Hours already past are measured: today's low/high include them."""
+    daily = _daily_gen(hass, measured=(-9.0, 14.0))
+    assert daily[0]["templow"] == -9.0
+    assert daily[0]["temperature"] == 14.0
+
+
+def test_today_measured_inside_the_forecast_keeps_the_forecast(hass):
+    raw = _daily_gen(hass, measured=(2.0, 2.0))
+    assert raw[0]["templow"] <= 2.0 <= raw[0]["temperature"]
+
+
+def test_today_extremes_from_statistics_rows():
+    from custom_components.local_weather_forecast.forecast_calculator import today_extremes
+    rows = [{"min": -2.9, "max": -2.5}, {"min": -2.6, "max": -1.1}, {"min": None, "max": None}]
+    assert today_extremes(rows, current=-0.5) == (-2.9, -0.5)
+    assert today_extremes([], current=None) is None
+    assert today_extremes([], current=1.0) == (1.0, 1.0)
+
+
+class TestDailySmoother:
+    def _fc(self, now, highs, lows):
+        base = dt_util.as_local(now).replace(hour=12, minute=0, second=0, microsecond=0)
+        return [{"datetime": (base + timedelta(days=i)).isoformat(), "temperature": h, "templow": l}
+                for i, (h, l) in enumerate(zip(highs, lows))]
+
+    def test_new_forecast_enters_by_a_fifth_per_hour(self):
+        from custom_components.local_weather_forecast.forecast_calculator import DailyTemperatureSmoother
+        sm = DailyTemperatureSmoother()
+        now = dt_util.utcnow()
+        sm.apply(self._fc(now, [5, 4, 3], [0, -1, -2]), now)
+        out = sm.apply(self._fc(now, [9, 9, 8], [0, 4, 3]), now + timedelta(hours=1))
+        assert out[0]["temperature"] == 9          # today: not smoothed
+        assert out[1]["temperature"] == pytest.approx(5.0)   # 4 + 0.2 * (9 - 4)
+        assert out[1]["templow"] == pytest.approx(0.0)       # -1 + 0.2 * 5
+        assert out[2]["temperature"] == pytest.approx(4.0)
+
+    def test_frequent_requests_equal_one_hourly_update(self):
+        from custom_components.local_weather_forecast.forecast_calculator import DailyTemperatureSmoother
+        sm = DailyTemperatureSmoother()
+        now = dt_util.utcnow()
+        sm.apply(self._fc(now, [5, 4, 3], [0, -1, -2]), now)
+        for m in (10, 20, 30, 40, 50, 60):
+            out = sm.apply(self._fc(now, [5, 9, 3], [0, -1, -2]), now + timedelta(minutes=m))
+        assert out[1]["temperature"] == pytest.approx(5.0, abs=0.05)
+
+    def test_after_a_long_gap_the_forecast_is_taken_as_is(self):
+        from custom_components.local_weather_forecast.forecast_calculator import DailyTemperatureSmoother
+        sm = DailyTemperatureSmoother()
+        now = dt_util.utcnow()
+        sm.apply(self._fc(now, [5, 4, 3], [0, -1, -2]), now)
+        out = sm.apply(self._fc(now, [5, 9, 3], [0, -1, -2]), now + timedelta(hours=4))
+        assert out[1]["temperature"] == 9
+
+    def test_low_never_above_high(self):
+        from custom_components.local_weather_forecast.forecast_calculator import DailyTemperatureSmoother
+        sm = DailyTemperatureSmoother()
+        now = dt_util.utcnow()
+        sm.apply(self._fc(now, [5, 0, 3], [0, -1, -2]), now)
+        out = sm.apply(self._fc(now, [5, 10, 3], [0, 9, -2]), now + timedelta(hours=1))
+        assert out[1]["templow"] <= out[1]["temperature"]
+
+
+def test_weather_daily_uses_measured_today_and_smoothing():
+    from unittest.mock import patch
+    from custom_components.local_weather_forecast import weather as wmod
+    from custom_components.local_weather_forecast.forecast_calculator import DailyTemperatureSmoother
+
+    seen = {}
+
+    class FakeDaily:
+        def __init__(self, gen, climatology=None, wet_day_frequency=None, measured_today=None):
+            seen["measured"] = measured_today
+
+        def generate(self, days):
+            return [{"datetime": "x", "temperature": 1.0, "templow": 0.0}]
+
+    w = wmod.LocalWeatherForecastWeather.__new__(wmod.LocalWeatherForecastWeather)
+    w._station_climate = None
+    w._verifier = None
+    w._daily_smoother = DailyTemperatureSmoother()
+    today = dt_util.as_local(dt_util.utcnow()).date()
+    w._measured_today = (today, (-3.0, 4.0))
+    with patch.object(wmod.LocalWeatherForecastWeather, "_create_hourly_generator", return_value=object()), \
+         patch.object(wmod, "DailyForecastGenerator", FakeDaily), \
+         patch.object(DailyTemperatureSmoother, "apply", side_effect=lambda f, now: f) as smooth:
+        w._generate_advanced_daily_forecast(3)
+    assert seen["measured"] == (-3.0, 4.0)
+    smooth.assert_called_once()
+
+    w._measured_today = (today - timedelta(days=1), (-3.0, 4.0))   # yesterday's: not used
+    with patch.object(wmod.LocalWeatherForecastWeather, "_create_hourly_generator", return_value=object()), \
+         patch.object(wmod, "DailyForecastGenerator", FakeDaily):
+        w._generate_advanced_daily_forecast(3)
+    assert seen["measured"] is None

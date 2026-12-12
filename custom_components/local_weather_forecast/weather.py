@@ -136,6 +136,8 @@ from .const import (
 )
 from .forecast_calculator import (
     DailyForecastGenerator,
+    DailyTemperatureSmoother,
+    today_extremes,
     HourlyForecastGenerator,
     PressureModel,
     TemperatureModel,
@@ -266,6 +268,10 @@ class LocalWeatherForecastWeather(WeatherEntity):
         self._wet_hours: set[str] = set()
         self._station_climate: tuple[float, float] | None = None  # (mean max, mean min)
         self._station_climate_updated = None
+        # Measured (min, max) since local midnight: (local date, (min, max))
+        self._measured_today: tuple | None = None
+        self._measured_today_updated = None
+        self._daily_smoother = DailyTemperatureSmoother()
         self._hail_conditions_present = False  # Track if atmospheric conditions favor hail (v3.1.10)
         self._theoretical_max_solar = None  # Cache calculated theoretical max (for solar_radiation_enhanced.yaml)
         # (last_updated, clear-sky index) samples for the time-averaged sky cover
@@ -1963,6 +1969,7 @@ class LocalWeatherForecastWeather(WeatherEntity):
     async def async_forecast_daily(self) -> list[Forecast] | None:
         """Return the daily forecast using advanced models."""
         await self._async_refresh_station_climate()
+        await self._async_refresh_measured_today()
         result = self._generate_advanced_daily_forecast(3)
         _LOGGER.debug("async_forecast_daily returning %s days", len(result) if result else 0)
         return result
@@ -2172,14 +2179,23 @@ class LocalWeatherForecastWeather(WeatherEntity):
             hourly_gen = self._create_hourly_generator()
             if hourly_gen is None:
                 return None
+            now = dt_util.utcnow()
+            measured = getattr(self, "_measured_today", None)
+            if measured is not None and measured[0] != dt_util.as_local(now).date():
+                measured = None  # from a previous day
             daily_gen = DailyForecastGenerator(
                 hourly_gen,
                 climatology=self._station_climate,
                 wet_day_frequency=(
                     self._verifier.wet_day_frequency() if self._verifier is not None else None
                 ),
+                measured_today=measured[1] if measured is not None else None,
             )
-            return daily_gen.generate(days)  # type: ignore[return-value]
+            result = daily_gen.generate(days)
+            smoother = getattr(self, "_daily_smoother", None)
+            if result and smoother is not None:
+                result = smoother.apply(result, now)
+            return result  # type: ignore[return-value]
         except Exception as e:  # noqa: BLE001
             _LOGGER.error("Error generating advanced daily forecast: %s", e, exc_info=True)
             return None
@@ -2458,6 +2474,49 @@ class LocalWeatherForecastWeather(WeatherEntity):
             self._verifier.record(model, forecasts, mos_inputs=self._mos_inputs())
             if hourly_gen is not None and hourly_gen.analog_pairs:
                 self._verifier.record_analog(hourly_gen.analog_pairs, model=model)
+
+    async def _async_refresh_measured_today(self) -> None:
+        """Measured min/max of the temperature sensor since local midnight.
+
+        Today's high/low then use what was measured for the hours already
+        past instead of estimating them. Refreshed at most every 5 minutes;
+        without recorder statistics the estimate stays in use.
+        """
+        now = dt_util.utcnow()
+        if self._measured_today_updated and now - self._measured_today_updated < timedelta(minutes=5):
+            return
+        self._measured_today_updated = now
+        temp_sensor = self._get_config(CONF_TEMPERATURE_SENSOR)
+        if not temp_sensor:
+            self._measured_today = None
+            return
+        local_now = dt_util.as_local(now)
+        midnight = dt_util.as_utc(local_now.replace(hour=0, minute=0, second=0, microsecond=0))
+        try:
+            from homeassistant.components.recorder import get_instance
+            from homeassistant.components.recorder.statistics import statistics_during_period
+
+            stats = await get_instance(self.hass).async_add_executor_job(
+                statistics_during_period,
+                self.hass, midnight, now, {temp_sensor}, "5minute", None, {"min", "max"},
+            )
+            rows = stats.get(temp_sensor, []) if stats else []
+            unit = None
+            state = self.hass.states.get(temp_sensor)
+            if state is not None:
+                unit = state.attributes.get("unit_of_measurement")
+
+            def _c(v):
+                if v is None or not unit:
+                    return v
+                return UnitConverter.convert_sensor_value(v, "temperature", unit)
+
+            rows = [{"min": _c(r.get("min")), "max": _c(r.get("max"))} for r in rows]
+            extremes = today_extremes(rows, self.native_temperature)
+            self._measured_today = (local_now.date(), extremes) if extremes else None
+        except Exception as err:  # noqa: BLE001 - recorder/statistics unavailable
+            _LOGGER.debug("Measured temperatures of today unavailable: %s", err)
+            self._measured_today = None
 
     async def _async_refresh_station_climate(self) -> None:
         """Mean daily max/min of the station's last 14 days (recorder statistics).

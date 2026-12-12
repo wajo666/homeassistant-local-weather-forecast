@@ -31,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Rain now was ignored by the hourly forecast** — the measured precipitation did not reach the forecast; while it rains, the current hour is at least 95 %
 - **Sager model**: the rain probability sensor showed no Zambretti/Negretti weights although it used both
 - **klx** solar sensors were read as W/m²
+- **Today's high/low ignored the measurements** — the hours already past were estimated from the daily curve and moved with the current temperature (e.g. a low of −2.7 °C after −2.9 °C was measured). They now come from the temperature sensor's statistics since midnight
+- **High/low of tomorrow and the day after jumped by ~1 °C per hour** — they followed the current temperature, so morning updates came out colder and evening ones warmer. Successive forecasts are now averaged (each hour a fifth of the new value); in the one-year check this cut the hour-to-hour change by about 75 % and slightly lowered the error for every model and season
 
 All temperature changes were checked against one year of hourly station history (forecast vs. measured, all models) and a world-wide set of locations (both hemispheres, polar day and night).
 
