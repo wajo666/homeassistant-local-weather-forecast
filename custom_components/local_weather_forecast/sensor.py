@@ -423,8 +423,14 @@ class LocalWeatherForecastEntity(RestoreEntity, SensorEntity):
 
     def _get_main_sensor_id(self) -> str:
         """Get the entity_id of the main sensor."""
-        # Try new format first (after migration)
+        # The registered entity_id, which may carry a prefix (device name) or
+        # have been renamed; listening to the default id instead never fires
         new_id = "sensor.local_forecast"
+        resolved = resolve_entity_id(self.hass, new_id)
+        if resolved != new_id:
+            return resolved
+
+        # Try new format first (after migration)
         if self.hass.states.get(new_id):
             return new_id
 
