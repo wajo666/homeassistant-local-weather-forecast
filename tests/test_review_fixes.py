@@ -251,7 +251,7 @@ class TestForecastTimeHandling:
             # Local 2026-11-28 22:00 = 21:00 UTC
             fake_now = datetime(2026, 11, 28, 21, 0, tzinfo=timezone.utc)
             gen = self._hourly_generator(fake_now)
-            with patch("custom_components.local_weather_forecast.forecast_calculator.datetime") as mdt:
+            with patch("custom_components.local_weather_forecast.daily_forecast.datetime") as mdt:
                 mdt.now.return_value = fake_now
                 mdt.fromisoformat = datetime.fromisoformat
                 mdt.side_effect = lambda *a, **k: datetime(*a, **k)

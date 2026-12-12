@@ -468,7 +468,7 @@ def test_today_measured_inside_the_forecast_keeps_the_forecast(hass):
 
 
 def test_today_extremes_from_statistics_rows():
-    from custom_components.local_weather_forecast.forecast_calculator import today_extremes
+    from custom_components.local_weather_forecast.daily_forecast import today_extremes
     rows = [{"min": -2.9, "max": -2.5}, {"min": -2.6, "max": -1.1}, {"min": None, "max": None}]
     assert today_extremes(rows, current=-0.5) == (-2.9, -0.5)
     assert today_extremes([], current=None) is None
@@ -482,7 +482,7 @@ class TestDailySmoother:
                 for i, (h, l) in enumerate(zip(highs, lows))]
 
     def test_new_forecast_enters_by_a_fifth_per_hour(self):
-        from custom_components.local_weather_forecast.forecast_calculator import DailyTemperatureSmoother
+        from custom_components.local_weather_forecast.daily_forecast import DailyTemperatureSmoother
         sm = DailyTemperatureSmoother()
         now = dt_util.utcnow()
         sm.apply(self._fc(now, [5, 4, 3], [0, -1, -2]), now)
@@ -493,7 +493,7 @@ class TestDailySmoother:
         assert out[2]["temperature"] == pytest.approx(4.0)
 
     def test_frequent_requests_equal_one_hourly_update(self):
-        from custom_components.local_weather_forecast.forecast_calculator import DailyTemperatureSmoother
+        from custom_components.local_weather_forecast.daily_forecast import DailyTemperatureSmoother
         sm = DailyTemperatureSmoother()
         now = dt_util.utcnow()
         sm.apply(self._fc(now, [5, 4, 3], [0, -1, -2]), now)
@@ -502,7 +502,7 @@ class TestDailySmoother:
         assert out[1]["temperature"] == pytest.approx(5.0, abs=0.05)
 
     def test_after_a_long_gap_the_forecast_is_taken_as_is(self):
-        from custom_components.local_weather_forecast.forecast_calculator import DailyTemperatureSmoother
+        from custom_components.local_weather_forecast.daily_forecast import DailyTemperatureSmoother
         sm = DailyTemperatureSmoother()
         now = dt_util.utcnow()
         sm.apply(self._fc(now, [5, 4, 3], [0, -1, -2]), now)
@@ -510,7 +510,7 @@ class TestDailySmoother:
         assert out[1]["temperature"] == 9
 
     def test_low_never_above_high(self):
-        from custom_components.local_weather_forecast.forecast_calculator import DailyTemperatureSmoother
+        from custom_components.local_weather_forecast.daily_forecast import DailyTemperatureSmoother
         sm = DailyTemperatureSmoother()
         now = dt_util.utcnow()
         sm.apply(self._fc(now, [5, 0, 3], [0, -1, -2]), now)
@@ -521,7 +521,7 @@ class TestDailySmoother:
 def test_weather_daily_uses_measured_today_and_smoothing():
     from unittest.mock import patch
     from custom_components.local_weather_forecast import weather as wmod
-    from custom_components.local_weather_forecast.forecast_calculator import DailyTemperatureSmoother
+    from custom_components.local_weather_forecast.daily_forecast import DailyTemperatureSmoother
 
     seen = {}
 

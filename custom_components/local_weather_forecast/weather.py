@@ -1,7 +1,7 @@
 """Weather entity for Local Weather Forecast integration."""
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 import logging
 from typing import Any
 
@@ -134,10 +134,8 @@ from .const import (
     WINDY_MEAN_SPEED_MIN,
     PRESSURE_HURRICANE_THRESHOLD,
 )
+from .daily_forecast import DailyForecastGenerator, DailyTemperatureSmoother, today_extremes
 from .forecast_calculator import (
-    DailyForecastGenerator,
-    DailyTemperatureSmoother,
-    today_extremes,
     HourlyForecastGenerator,
     PressureModel,
     TemperatureModel,
@@ -160,6 +158,10 @@ from .station_log import HourRecord, StationLog
 from .verification import ForecastVerifier, rain_mos_features
 
 _LOGGER = logging.getLogger(__name__)
+
+# Sky cover carried into the night (see _temperature_cloud_cover)
+NIGHT_CLOUD_MIN_ELEVATION = 10.0  # ° - lower sun gives unreliable sky cover
+NIGHT_CLOUD_MAX_AGE = timedelta(hours=15)
 
 # Debounce for pushing forecasts after sensor changes, and periodic push
 FORECAST_PUSH_DEBOUNCE_S = 60
@@ -272,6 +274,8 @@ class LocalWeatherForecastWeather(WeatherEntity):
         self._measured_today: tuple | None = None
         self._measured_today_updated = None
         self._daily_smoother = DailyTemperatureSmoother()
+        self._daily_raw: list | None = None  # daily forecast before the learned correction
+        self._day_cloud: tuple | None = None  # (time, sky cover %) last measured by day
         self._hail_conditions_present = False  # Track if atmospheric conditions favor hail (v3.1.10)
         self._theoretical_max_solar = None  # Cache calculated theoretical max (for solar_radiation_enhanced.yaml)
         # (last_updated, clear-sky index) samples for the time-averaged sky cover
@@ -700,6 +704,27 @@ class LocalWeatherForecastWeather(WeatherEntity):
             self.hass.states.get(solar_sensor_id), self.hass.states.get("sun.sun")
         )
         return None if cover is None else int(round(cover))
+
+    def _temperature_cloud_cover(self) -> int | None:
+        """Sky cover for the temperature forecast.
+
+        By day the measured value. At night the solar sensor sees nothing, so
+        the last value measured with the sun at least NIGHT_CLOUD_MIN_ELEVATION
+        high is used for up to NIGHT_CLOUD_MAX_AGE: an overcast evening usually
+        stays overcast (no strong night cooling), a clear one stays clear.
+        """
+        cover = self.cloud_coverage
+        now = dt_util.utcnow()
+        if cover is not None:
+            sun = self.hass.states.get("sun.sun") if self.hass else None
+            elevation = sun.attributes.get("elevation") if sun is not None else None
+            if isinstance(elevation, (int, float)) and elevation >= NIGHT_CLOUD_MIN_ELEVATION:
+                self._day_cloud = (now, cover)
+            return cover
+        last = getattr(self, "_day_cloud", None)
+        if last is not None and now - last[0] <= NIGHT_CLOUD_MAX_AGE:
+            return last[1]
+        return None
 
     def _solar_cloud_cover(self, solar_state, sun_state) -> float | None:
         """Cloud cover in % from the solar sensor (None at night / no data).
@@ -2095,7 +2120,7 @@ class LocalWeatherForecastWeather(WeatherEntity):
         )
 
         solar_radiation = self._current_solar_radiation()
-        cloud_cover = self.cloud_coverage  # measured, daytime only
+        cloud_cover = self._temperature_cloud_cover()  # measured; at night the last day value
         humidity = self.humidity
 
         latitude = self._latitude()
@@ -2192,6 +2217,12 @@ class LocalWeatherForecastWeather(WeatherEntity):
                 measured_today=measured[1] if measured is not None else None,
             )
             result = daily_gen.generate(days)
+            self._daily_raw = [dict(f) for f in result] if result else None
+            if result and self._verifier is not None:
+                # Learned error of the daily high/low (per lead day and issue hour)
+                result = self._verifier.daily_learner(self._forecast_model()).apply(
+                    result, now, measured_today=measured[1] if measured is not None else None
+                )
             smoother = getattr(self, "_daily_smoother", None)
             if result and smoother is not None:
                 result = smoother.apply(result, now)
@@ -2474,6 +2505,66 @@ class LocalWeatherForecastWeather(WeatherEntity):
             self._verifier.record(model, forecasts, mos_inputs=self._mos_inputs())
             if hourly_gen is not None and hourly_gen.analog_pairs:
                 self._verifier.record_analog(hourly_gen.analog_pairs, model=model)
+        try:
+            await self._async_refresh_measured_today()
+            self._generate_advanced_daily_forecast(3)
+            await self._async_learn_daily_extremes(now, self._daily_raw)
+        except Exception as err:  # noqa: BLE001 - daily learning must not stop the hourly one
+            _LOGGER.debug("Daily high/low learning skipped this hour: %s", err)
+
+    async def _async_learn_daily_extremes(self, now, daily_raw) -> None:
+        """Verify the finished days, then store the new daily forecast.
+
+        A day is verified once its last hour is in the statistics (from 01:00
+        of the next day) by the measured high/low of the temperature sensor.
+        The forecast is stored before the learned correction, so the learner
+        sees the error of the formulas themselves.
+        """
+        if self._verifier is None:
+            return
+        learner = self._verifier.daily_learner(self._forecast_model())
+        complete_before = dt_util.as_local(now - timedelta(hours=1)).date()
+        for day in learner.pending_days(before=complete_before.isoformat()):
+            measured = await self._async_measured_day(date.fromisoformat(day))
+            if measured is None:
+                learner.state["pending"].pop(day, None)  # no statistics for that day
+                continue
+            learner.verify(day, measured[0], measured[1])
+        if daily_raw:
+            learner.record(daily_raw, now)
+        self._verifier.save()
+
+    async def _async_measured_day(self, day) -> tuple[float, float] | None:
+        """Measured (high, low) of a past local day from the recorder statistics."""
+        temp_sensor = self._get_config(CONF_TEMPERATURE_SENSOR)
+        if not temp_sensor:
+            return None
+        start_local = datetime.combine(day, datetime.min.time(), dt_util.DEFAULT_TIME_ZONE)
+        start = dt_util.as_utc(start_local)
+        end = dt_util.as_utc(start_local + timedelta(days=1))
+        try:
+            from homeassistant.components.recorder import get_instance
+            from homeassistant.components.recorder.statistics import statistics_during_period
+
+            stats = await get_instance(self.hass).async_add_executor_job(
+                statistics_during_period,
+                self.hass, start, end, {temp_sensor}, "hour", None, {"min", "max"},
+            )
+        except Exception as err:  # noqa: BLE001 - recorder/statistics unavailable
+            _LOGGER.debug("Measured high/low of %s unavailable: %s", day, err)
+            return None
+        rows = stats.get(temp_sensor, []) if stats else []
+        highs = [r["max"] for r in rows if r.get("max") is not None]
+        lows = [r["min"] for r in rows if r.get("min") is not None]
+        if len(highs) < 20 or len(lows) < 20:
+            return None  # sensor offline for part of the day
+        state = self.hass.states.get(temp_sensor)
+        unit = state.attributes.get("unit_of_measurement") if state is not None else None
+
+        def _c(v: float) -> float:
+            return UnitConverter.convert_sensor_value(v, "temperature", unit) if unit else v
+
+        return _c(max(highs)), _c(min(lows))
 
     async def _async_refresh_measured_today(self) -> None:
         """Measured min/max of the temperature sensor since local midnight.

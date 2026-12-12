@@ -55,6 +55,17 @@ PENDING_MAX_AGE = timedelta(hours=3)
 LEAD_BUCKETS = ((1, 3), (4, 6), (7, 12), (13, 24))
 
 
+# Daily high/low learning (error of the daily forecast itself: the high of a
+# smoothed hourly curve misses hot afternoons, the low misses cold mornings)
+DAILY_BUCKET_H = 3        # issue hours are grouped by 3 h of local time
+DAILY_EMA = 0.05          # ~20 days of memory, follows the seasons
+DAILY_MIN_SAMPLES = 10    # verified days per lead and issue hour before use
+DAILY_SHRINK = 10
+DAILY_MAX_CORRECTION = 4.0
+DAILY_PENDING_DAYS = 5    # forecasts of days not verified by then are dropped
+DAILY_TODAY_LAST_HOUR = 12  # today is corrected until noon; later the measured values rule
+
+
 # Precipitation probability learning
 RAIN_MIN_SAMPLES = 30   # verified predictions per bin before calibrating
 RAIN_SHRINK = 50        # weight of the general probability (pseudo-samples)
@@ -136,6 +147,110 @@ def lead_bucket(lead_hours: int) -> str | None:
     return None
 
 
+def _forecast_day(forecast: dict):
+    """Local calendar date of a daily forecast entry (None if unreadable)."""
+    try:
+        return dt_util.as_local(datetime.fromisoformat(forecast["datetime"])).date()
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+class DailyExtremesLearner:
+    """Learns the error of the daily high/low per lead day and issue hour.
+
+    Every hour the daily forecast (before this correction) is stored; when a
+    day is over its measured high/low are compared with all forecasts made
+    for it. Forecasts of one lead day from the same 3-hour issue window count
+    as one sample per day. The correction is a shrunk moving mean, so it
+    follows the seasons.
+    """
+
+    def __init__(self, state: dict) -> None:
+        self.state = state
+        state.setdefault("pending", {})
+        state.setdefault("stats", {})
+
+    @staticmethod
+    def _key(lead: int, local_hour: int) -> str:
+        return f"{int(lead)}|{int(local_hour) // DAILY_BUCKET_H}"
+
+    def record(self, daily: list, now: datetime, lead_of=None) -> None:
+        """Store the raw high/low of every forecast day (leads 0-2)."""
+        local = dt_util.as_local(now)
+        pending = self.state["pending"]
+        for f in daily:
+            day = _forecast_day(f)
+            try:
+                high, low = float(f["temperature"]), float(f["templow"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if day is None:
+                continue
+            lead = lead_of(f) if lead_of is not None else (day - local.date()).days
+            if not 0 <= lead <= 2:
+                continue
+            cell = pending.setdefault(day.isoformat(), {}).setdefault(
+                self._key(lead, local.hour), [0.0, 0.0, 0]
+            )
+            cell[0] += high
+            cell[1] += low
+            cell[2] += 1
+        oldest = (local.date() - timedelta(days=DAILY_PENDING_DAYS)).isoformat()
+        for day in [d for d in pending if d < oldest]:
+            pending.pop(day, None)
+
+    def pending_days(self, before: str) -> list[str]:
+        """Recorded days earlier than `before` (ISO date) that wait for verification."""
+        return sorted(d for d in self.state["pending"] if d < before)
+
+    def verify(self, day: str, measured_high: float, measured_low: float) -> int:
+        """Learn from a finished day; returns the number of cells updated."""
+        cells = self.state["pending"].pop(day, {})
+        stats = self.state["stats"]
+        for key, (sum_high, sum_low, count) in cells.items():
+            if not count:
+                continue
+            stat = stats.setdefault(key, {"max": 0.0, "min": 0.0, "n": 0})
+            alpha = max(DAILY_EMA, 1.0 / (stat["n"] + 1))
+            stat["max"] = round(stat["max"] + alpha * (measured_high - sum_high / count - stat["max"]), 3)
+            stat["min"] = round(stat["min"] + alpha * (measured_low - sum_low / count - stat["min"]), 3)
+            stat["n"] += 1
+        return len(cells)
+
+    def correction(self, lead: int, local_hour: int) -> tuple[float, float]:
+        """(high, low) correction in °C to add; (0, 0) until learned."""
+        stat = self.state["stats"].get(self._key(lead, local_hour))
+        if not stat or stat["n"] < DAILY_MIN_SAMPLES:
+            return 0.0, 0.0
+        k = stat["n"] / (stat["n"] + DAILY_SHRINK)
+
+        def _cap(v: float) -> float:
+            return round(max(-DAILY_MAX_CORRECTION, min(DAILY_MAX_CORRECTION, v * k)), 2)
+
+        return _cap(stat["max"]), _cap(stat["min"])
+
+    def apply(self, daily: list, now: datetime, measured_today=None) -> list:
+        """Corrected copies of the daily forecast entries."""
+        local = dt_util.as_local(now)
+        out = []
+        for f in daily:
+            day = _forecast_day(f)
+            high, low = f.get("temperature"), f.get("templow")
+            if day is None or high is None or low is None:
+                out.append(f)
+                continue
+            lead = (day - local.date()).days
+            use = 0 <= lead <= 2 and (lead > 0 or local.hour < DAILY_TODAY_LAST_HOUR)
+            d_high, d_low = self.correction(lead, local.hour) if use else (0.0, 0.0)
+            high, low = high + d_high, low + d_low
+            if lead == 0 and measured_today is not None:
+                low = min(low, measured_today[0])    # already measured today
+                high = max(high, measured_today[1])
+            low = min(low, high)
+            out.append({**f, "temperature": round(high, 1), "templow": round(low, 1)})
+        return out
+
+
 class ForecastVerifier:
     """Learns the station-specific temperature forecast error."""
 
@@ -180,6 +295,14 @@ class ForecastVerifier:
 
     def _save(self) -> None:
         self._store.async_delay_save(lambda: self._data, 30)
+
+    def save(self) -> None:
+        """Schedule saving the statistics (after changes made through a learner)."""
+        self._save()
+
+    def daily_learner(self, model: str) -> DailyExtremesLearner:
+        """Learner of the daily high/low error of a model (state kept in the store)."""
+        return DailyExtremesLearner(self._model(model).setdefault("daily", {}))
 
     # ------------------------------------------------------------------ record
     def record(

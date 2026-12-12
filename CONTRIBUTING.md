@@ -45,6 +45,10 @@ Thank you for your interest in contributing to the Local Weather Forecast integr
 - Check for errors in logs
 - Verify existing functionality still works
 
+#### Backtest on your own station:
+Formula changes can be checked against your station's history, see
+[tools/backtest/README.md](tools/backtest/README.md).
+
 ### 4. Improve Documentation
 - Fix typos
 - Add examples
