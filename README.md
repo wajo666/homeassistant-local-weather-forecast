@@ -406,7 +406,9 @@ Every hour the integration stores its hourly temperature forecast and later
 compares it with the measured temperature. The mean error is learned per lead
 time (1–3 h, 4–6 h, 7–12 h, 13–24 h, interpolated between them so there is no
 step at their edges) and hour of day, and subtracted from new
-forecasts once enough samples exist (≈10 per bucket, i.e. after a few days).
+forecasts once enough samples exist (10 verified days per lead bucket and hour).
+All forecasts of one lead bucket made for the same hour count as one sample,
+because they are checked against the same weather.
 This adapts the forecast to your microclimate and sensor placement. The dew point
 of a corrected hour is kept and its relative humidity recomputed for the
 corrected temperature. Statistics are kept per forecast model and survive
@@ -583,8 +585,8 @@ Go to **Settings** → **Integrations** → **Local Weather Forecast** → **Con
 |--------|-------------|
 | `sensor.local_forecast_pressure` | Current sea level pressure (hPa) |
 | `sensor.local_forecast_temperature` | Current temperature (°C) |
-| `sensor.local_forecast_pressurechange` | 3-hour pressure trend (hPa, scaled to 3 h when less history is available) |
-| `sensor.local_forecast_temperaturechange` | 1-hour temperature trend (°C) |
+| `sensor.local_forecast_pressurechange` | 3-hour pressure trend (hPa, scaled to 3 h when less history is available). A sensor that holds its value sends no new readings, so the last reading counts until the next one; recomputed every 5 minutes |
+| `sensor.local_forecast_temperaturechange` | 1-hour temperature trend (°C/h): slope of the last hour, the last reading counting until the next one; recomputed every 5 minutes, needs 30 minutes of data |
 | `sensor.local_forecast_zambretti_detail` | Zambretti forecast details |
 | `sensor.local_forecast_neg_zam_detail` | Negretti-Zambra forecast details |
 | `sensor.local_forecast_sager_detail` | Sager forecast text; attributes `letter`, `code`, `wind_forecast`, `status`, `sky_source` (only while `enable_sager` is on) |

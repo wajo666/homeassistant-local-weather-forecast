@@ -19,6 +19,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Sager letter flipping with a wavering vane** — light wind around a sector edge changed the forecast every few minutes. The direction is the 30-minute mean, with a 10° hysteresis at sector edges
 - **Hourly forecast length** — Enhanced showed 24 hours, the other models 25; all show 24
 - **Coordinate fallbacks** pointed to one real station; without any location a neutral 45° N / 0° E is used
+- **Temperature trend from two readings** — Home Assistant sends a reading only when the value changes, so after a steady hour the trend was the slope of the last two readings a few minutes apart (e.g. +1.2 °C/h from a 0.2 °C step) and stayed until the next change. The trend now treats the last reading as valid until the next one and is recomputed every 5 minutes; the 3-hour pressure tendency likewise. Both feed every forecast model
+- **Learned temperature correction made the 13–24 h forecast worse** — each of the 12 forecasts made for the same hour counted as its own sample, so the statistics remembered only about the last day and the correction repeated yesterday's error. Forecasts of one lead bucket for the same hour now count once. The temperature statistics are learned anew after the update (learning takes about 10 days)
+- **0.0 °C read as 15 °C** in the sea-level pressure conversion of an absolute pressure sensor
+- **Wind correction without a wind direction sensor** — the missing direction counted as north (south of the equator as south, the most unsettled), so wind speed alone shifted the Zambretti and Negretti forecasts. Without a known direction there is no wind correction
+- **Double full stop** in the Enhanced forecast text ("improving.. High humidity")
 
 All temperature changes were checked against one year of hourly station history (forecast vs. measured, all models) and a world-wide set of locations (both hemispheres, polar day and night).
 

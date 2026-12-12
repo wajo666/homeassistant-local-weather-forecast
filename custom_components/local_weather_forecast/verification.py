@@ -35,8 +35,14 @@ from .const import DOMAIN
 _LOGGER = logging.getLogger(__name__)
 
 STORAGE_VERSION = 1
-# Exponential moving average weight of a new error (≈ last 10-20 samples)
+# Exponential moving average weight of a new error (≈ last 10-20 samples).
+# One sample = one verified hour of one lead bucket: all forecasts of a
+# bucket made for the same hour verify the same weather and count once,
+# so the statistics remember about the last 10-20 days.
 EMA_ALPHA = 0.1
+# Version of the temperature statistics: older ones (each lead a sample,
+# learned on the formulas before 3.3.1) are dropped and learned anew
+BIAS_VERSION = 2
 # Samples per bucket before a correction is applied
 MIN_SAMPLES = 10
 # Shrinkage: correction = mean_error * n / (n + SHRINK)
@@ -149,10 +155,16 @@ class ForecastVerifier:
             stored = None
         if isinstance(stored, dict) and isinstance(stored.get("models"), dict):
             self._data = stored
+            for m in self._data["models"].values():
+                if isinstance(m, dict) and m.get("bias_version") != BIAS_VERSION:
+                    m["bias"] = {}
+                    m["bias_version"] = BIAS_VERSION
 
     def _model(self, model: str) -> dict[str, Any]:
         models = self._data.setdefault("models", {})
-        m = models.setdefault(model, {"pending": {}, "bias": {}, "last_record": None})
+        m = models.setdefault(
+            model, {"pending": {}, "bias": {}, "last_record": None, "bias_version": BIAS_VERSION}
+        )
         m.setdefault("pending_rain", {})
         m.setdefault("rain", {})
         m.setdefault("mos", {})
@@ -258,14 +270,25 @@ class ForecastVerifier:
                 continue
 
             local_hour = dt_util.as_local(target).hour
+            # All forecasts of one lead bucket for this hour verify the same
+            # weather: one statistics update per bucket, with their mean error
+            groups: dict[str, list[tuple[float, float]]] = {}
             for entry in pending.pop(key):
                 lead, raw = entry[0], entry[1]
                 shown = entry[2] if len(entry) > 2 else raw
                 bucket = lead_bucket(int(lead))
                 if bucket is None:
                     continue
-                error = float(measured_temp) - float(raw)          # learns the formula error
-                shown_error = float(measured_temp) - float(shown)  # what the user saw
+                groups.setdefault(bucket, []).append((
+                    float(measured_temp) - float(raw),    # learns the formula error
+                    float(measured_temp) - float(shown),  # what the user saw
+                ))
+                verified += 1
+            for bucket, errors in groups.items():
+                count = len(errors)
+                error = sum(e for e, _ in errors) / count
+                abs_error = sum(abs(e) for e, _ in errors) / count
+                abs_shown = sum(abs(e) for _, e in errors) / count
                 stat = bias.setdefault(
                     f"{bucket}|{local_hour}",
                     {"mean": 0.0, "mae": 0.0, "mae_shown": 0.0, "n": 0},
@@ -274,12 +297,10 @@ class ForecastVerifier:
                 # Plain mean for the first samples, EMA afterwards
                 alpha = max(EMA_ALPHA, 1.0 / (n + 1))
                 stat["mean"] = round(stat["mean"] + alpha * (error - stat["mean"]), 3)
-                stat["mae"] = round(stat["mae"] + alpha * (abs(error) - stat["mae"]), 3)
-                stat["mae_shown"] = round(
-                    stat.get("mae_shown", stat["mae"]) + alpha * (abs(shown_error) - stat.get("mae_shown", stat["mae"])), 3
-                )
+                stat["mae"] = round(stat["mae"] + alpha * (abs_error - stat["mae"]), 3)
+                prev_shown = stat.get("mae_shown", stat["mae"])
+                stat["mae_shown"] = round(prev_shown + alpha * (abs_shown - prev_shown), 3)
                 stat["n"] = n + 1
-                verified += 1
 
         if verified:
             self._save()

@@ -328,9 +328,10 @@ class ZambrettiForecaster:
         Returns:
             Tuple of (forecast_text, forecast_number, letter_code)
         """
+        # Unknown direction (None): no wind correction (speed_fak 0)
         wind_fak, speed_fak = zambretti_wind_factors(wind_direction, wind_speed, hemisphere)
-        dir_text = get_wind_dir_text(wind_direction)
-        wind_data = [wind_fak, wind_direction, dir_text, speed_fak]
+        direction = wind_direction if wind_direction is not None else 0
+        wind_data = [wind_fak, direction, get_wind_dir_text(direction), speed_fak]
 
         # Run Zambretti algorithm
         from .language import get_language_index
@@ -638,7 +639,8 @@ class HourlyForecastGenerator:
         wind_fak, speed_fak = zambretti_wind_factors(
             self.wind_direction, self.wind_speed, self._hemisphere()
         )
-        return [wind_fak, self.wind_direction, get_wind_dir_text(self.wind_direction), speed_fak]
+        direction = self.wind_direction if self.wind_direction is not None else 0
+        return [wind_fak, direction, get_wind_dir_text(direction), speed_fak]
 
     def _generate_raw(
         self,

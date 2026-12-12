@@ -18,7 +18,11 @@ from homeassistant.const import (
 )
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.event import async_call_later, async_track_state_change_event
+from homeassistant.helpers.event import (
+    async_call_later,
+    async_track_state_change_event,
+    async_track_time_interval,
+)
 from homeassistant.helpers.restore_state import RestoreEntity
 from homeassistant.helpers.start import async_at_start
 from homeassistant.helpers import entity_registry as er
@@ -229,6 +233,55 @@ def _parse_history_timestamp(value: str) -> datetime:
     if ts.tzinfo is None:
         ts = ts.replace(tzinfo=dt_util.get_default_time_zone())
     return dt_util.as_utc(ts)
+
+
+# Trend sensors are recomputed this often, also when the source holds its value
+TREND_REFRESH = timedelta(minutes=5)
+# Shortest span (minutes) a temperature trend is computed from
+TEMPERATURE_TREND_MIN_SPAN = 30.0
+# Step of the resampled temperature series (minutes)
+TEMPERATURE_TREND_STEP = 5.0
+
+
+def held_series(history: list, now: datetime, minutes: float) -> list:
+    """The readings of the last ``minutes`` as a sample-and-hold series.
+
+    Home Assistant writes a new state only when the value changes, so a
+    sensor that holds its value sends no readings: the last value still
+    applies. The value read before the window therefore applies at the
+    window start, and the last value applies up to ``now``.
+    """
+    start = now - timedelta(minutes=minutes)
+    before = [(ts, v) for ts, v in history if ts <= start]
+    series = [(start, before[-1][1])] if before else []
+    series.extend((ts, v) for ts, v in history if start < ts <= now)
+    if series and series[-1][0] < now:
+        series.append((now, series[-1][1]))
+    return series
+
+
+def join_forecast_text(base: str, details: list[str]) -> str:
+    """Forecast text followed by its adjustments, with one sentence end."""
+    if not details:
+        return base
+    text = base.rstrip()
+    if not text.endswith((".", "!", "?")):
+        text += "."
+    return f"{text} {', '.join(details)}"
+
+
+def _prune_history(history: list, now: datetime, minutes: float, min_records: int) -> list:
+    """Readings inside the window plus the last one before it (its held start).
+
+    At least ``min_records`` readings are kept, also when they are older.
+    """
+    cutoff = now - timedelta(minutes=minutes)
+    inside = [(ts, v) for ts, v in history if ts > cutoff]
+    older = [(ts, v) for ts, v in history if ts <= cutoff]
+    kept = older[-1:] + inside
+    if len(kept) < min_records:
+        kept = history[-min_records:]
+    return kept
 
 
 class _SagerSkyMixin:
@@ -655,8 +708,9 @@ class LocalForecastMainSensor(LocalWeatherForecastEntity):
         temperature = await self._get_sensor_value(
             config.get(CONF_TEMPERATURE_SENSOR) or "", default=15.0, sensor_type="temperature"
         )
+        # None = no direction measured: Zambretti/Negretti get no wind correction
         wind_direction = await self._get_sensor_value(
-            config.get(CONF_WIND_DIRECTION_SENSOR) or "", default=0.0
+            config.get(CONF_WIND_DIRECTION_SENSOR) or "", default=None
         )
         wind_speed = await self._get_sensor_value(
             config.get(CONF_WIND_SPEED_SENSOR) or "", default=0.0, sensor_type="wind_speed"
@@ -673,7 +727,7 @@ class LocalForecastMainSensor(LocalWeatherForecastEntity):
             # Sensor provides station pressure (QFE) - need to convert
             # Use 1h rolling average temperature to prevent QNH artifacts from rapid temp changes
             now = dt_util.utcnow()
-            self._temp_history.append((now, temperature or 15.0))
+            self._temp_history.append((now, 15.0 if temperature is None else temperature))
             cutoff = now - timedelta(minutes=60)
             self._temp_history = [(ts, t) for ts, t in self._temp_history if ts > cutoff]
             avg_temp = sum(t for _, t in self._temp_history) / len(self._temp_history)
@@ -683,9 +737,7 @@ class LocalForecastMainSensor(LocalWeatherForecastEntity):
 
         # Calculate wind factors
         hemisphere = self.config_entry.data.get(CONF_HEMISPHERE, DEFAULT_HEMISPHERE)
-        wind_data = self._calculate_wind_data(
-            wind_direction or 0.0, wind_speed or 0.0, hemisphere
-        )
+        wind_data = self._calculate_wind_data(wind_direction, wind_speed or 0.0, hemisphere)
 
         # Get pressure change from statistics sensor
         pressure_change = await self._get_sensor_value(
@@ -915,10 +967,12 @@ class LocalForecastMainSensor(LocalWeatherForecastEntity):
         return calculate_sea_level_pressure(pressure, temperature, elevation)
 
     def _calculate_wind_data(
-        self, wind_direction: float, wind_speed: float, hemisphere: str = "north"
+        self, wind_direction: float | None, wind_speed: float, hemisphere: str = "north"
     ) -> list:
-        """Calculate wind direction data."""
+        """Calculate wind direction data (direction None: no wind correction)."""
         wind_fak, wind_speed_fak = zambretti_wind_factors(wind_direction, wind_speed, hemisphere)
+        if wind_direction is None:
+            wind_direction = 0.0
 
         # Wind direction text
         dir_text = self._get_wind_direction_text(wind_direction)
@@ -1226,6 +1280,9 @@ class LocalForecastPressureChangeSensor(LocalWeatherForecastEntity):
                 self._handle_pressure_update,
             )
         )
+        self.async_on_remove(
+            async_track_time_interval(self.hass, self._async_refresh, TREND_REFRESH)
+        )
 
         # Add initial pressure value to history (only if history is empty)
         if not self._history:
@@ -1299,62 +1356,40 @@ class LocalForecastPressureChangeSensor(LocalWeatherForecastEntity):
                 # Add to history
                 self._history.append((timestamp, pressure))
 
-                # Keep records using BOTH time-based AND count-based limits:
-                # 1. Keep all records within 180 minutes (time window)
-                # 2. ALWAYS keep at least PRESSURE_MIN_RECORDS newest records (even if older)
-                # This ensures we have enough data even if sensor updates irregularly
-                cutoff = timestamp - timedelta(minutes=180)
-                time_filtered = [
-                    (ts, p) for ts, p in self._history if ts > cutoff
-                ]
-
-                # If we don't have enough records after time filtering, keep more
-                if len(time_filtered) < PRESSURE_MIN_RECORDS:
-                    # Keep the last PRESSURE_MIN_RECORDS records regardless of age
-                    self._history = self._history[-PRESSURE_MIN_RECORDS:]
-                    _LOGGER.debug(
-                        f"PressureChange: Kept {len(self._history)} records (minimum required, "
-                        f"time filter would leave only {len(time_filtered)})"
-                    )
-                else:
-                    self._history = time_filtered
-                    _LOGGER.debug(f"PressureChange: Kept {len(self._history)} records within 180-minute window")
-
-                # Calculate pressure change using linear regression (least-squares)
-                # WMO standard: 3-hour pressure tendency (SYNOP group 5appp)
-                # Use ONLY data within 180-min window for meteorological accuracy
-                cutoff_for_calc = timestamp - timedelta(minutes=180)
-                calc_data = [(ts, p) for ts, p in self._history if ts > cutoff_for_calc]
-
-                # Fallback: if less than 2 points in 3h window, use all available
-                if len(calc_data) < 2:
-                    calc_data = self._history
-
-                if len(calc_data) >= 2:
-                    # WMO SYNOP group 5appp: P(now) - P(oldest in 3h window)
-                    oldest = calc_data[0][1]
-                    newest = calc_data[-1][1]
-                    time_span = (calc_data[-1][0] - calc_data[0][0]).total_seconds() / 60.0
-                    change = newest - oldest
-                    # The tendency is defined per 3 hours. With a shorter
-                    # (e.g. right after startup) or longer span, scale it to
-                    # 3 h; below 60 min the span is too short to scale safely.
-                    if time_span >= 60.0:
-                        change *= 180.0 / time_span
-                    self._state = round(change, 2)
-                    self._time_span_min = round(time_span, 1)
-
-                    _LOGGER.debug(
-                        f"PressureChange: Calculated change = {self._state} hPa "
-                        f"over {time_span:.1f} minutes ({len(calc_data)}/{len(self._history)} points, WMO simple diff)"
-                    )
+                # Readings of the last 3 hours (plus the one before them, which
+                # holds until the next reading); at least PRESSURE_MIN_RECORDS
+                self._history = _prune_history(self._history, timestamp, 180, PRESSURE_MIN_RECORDS)
+                if self._recalculate(timestamp):
                     self.async_write_ha_state()
-                else:
-                    _LOGGER.debug(f"PressureChange: Not enough data for calculation (have {len(self._history)} records)")
 
             except (ValueError, TypeError) as e:
                 _LOGGER.debug(f"PressureChange: Error processing update: {e}")
                 pass
+
+    def _recalculate(self, now: datetime) -> bool:
+        """3-hour pressure tendency (WMO SYNOP group 5appp) at ``now``.
+
+        P(now) - P(3 h ago), both from the sample-and-hold series. A shorter
+        span (right after the first start) is scaled to 3 h from 60 minutes
+        on. Returns True if the tendency was computed.
+        """
+        series = held_series(self._history, now, 180)
+        if len(series) < 2:
+            return False
+        time_span = (series[-1][0] - series[0][0]).total_seconds() / 60.0
+        if time_span <= 0:
+            return False
+        change = series[-1][1] - series[0][1]
+        if time_span >= 60.0:
+            change *= 180.0 / time_span
+        self._state = round(change, 2) + 0.0  # + 0.0: no -0.0
+        self._time_span_min = round(time_span, 1)
+        return True
+
+    async def _async_refresh(self, now=None) -> None:
+        """Recompute while the pressure holds its value (no new readings)."""
+        if self._recalculate(dt_util.utcnow()):
+            self.async_write_ha_state()
 
     @property
     def native_value(self) -> float | None:
@@ -1439,6 +1474,9 @@ class LocalForecastTemperatureChangeSensor(LocalWeatherForecastEntity):
                 self._handle_temperature_update,
             )
         )
+        self.async_on_remove(
+            async_track_time_interval(self.hass, self._async_refresh, TREND_REFRESH)
+        )
 
         # Add initial temperature value to history (only if history is empty)
         if not self._history:
@@ -1497,67 +1535,55 @@ class LocalForecastTemperatureChangeSensor(LocalWeatherForecastEntity):
                 # Add to history
                 self._history.append((timestamp, temperature))
 
-                # Keep records using BOTH time-based AND count-based limits:
-                # 1. Keep all records within 60 minutes (time window)
-                # 2. ALWAYS keep at least TEMPERATURE_MIN_RECORDS newest records (even if older)
-                # This ensures we have enough data even if sensor updates irregularly
-                cutoff = timestamp - timedelta(minutes=60)
-                time_filtered = [
-                    (ts, t) for ts, t in self._history if ts > cutoff
-                ]
-
-                # If we don't have enough records after time filtering, keep more
-                if len(time_filtered) < TEMPERATURE_MIN_RECORDS:
-                    # Keep the last TEMPERATURE_MIN_RECORDS records regardless of age
-                    self._history = self._history[-TEMPERATURE_MIN_RECORDS:]
-                    _LOGGER.debug(
-                        f"TemperatureChange: Kept {len(self._history)} records (minimum required, "
-                        f"time filter would leave only {len(time_filtered)})"
-                    )
-                else:
-                    self._history = time_filtered
-                    _LOGGER.debug(f"TemperatureChange: Kept {len(self._history)} records within 60-minute window")
-
-                # Calculate temperature change using linear regression
-                # Use ONLY data within 60-min window for nowcasting accuracy
-                cutoff_for_calc = timestamp - timedelta(minutes=60)
-                calc_data = [(ts, t) for ts, t in self._history if ts > cutoff_for_calc]
-
-                # Fallback: if less than 2 points in 1h window, use all available
-                if len(calc_data) < 2:
-                    calc_data = self._history
-
-                if len(calc_data) >= 2:
-                    n = len(calc_data)
-                    t0 = calc_data[0][0]
-                    times = [(ts - t0).total_seconds() / 60.0 for ts, _ in calc_data]
-                    temps = [t for _, t in calc_data]
-
-                    t_mean = sum(times) / n
-                    temp_mean = sum(temps) / n
-
-                    numerator = sum((t - t_mean) * (v - temp_mean) for t, v in zip(times, temps))
-                    denominator = sum((t - t_mean) ** 2 for t in times)
-
-                    if denominator > 0:
-                        slope = numerator / denominator  # °C per minute
-                        # Extrapolate to 60-minute (1h) change
-                        self._state = round(slope * 60, 2)
-                    else:
-                        self._state = 0.0
-
-                    time_span = times[-1]
-                    _LOGGER.debug(
-                        f"TemperatureChange: Calculated change = {self._state}°C "
-                        f"over {time_span:.1f} minutes ({n}/{len(self._history)} points, regression)"
-                    )
+                # Readings of the last hour (plus the one before it, which
+                # holds until the next reading); at least TEMPERATURE_MIN_RECORDS
+                self._history = _prune_history(self._history, timestamp, 60, TEMPERATURE_MIN_RECORDS)
+                if self._recalculate(timestamp):
                     self.async_write_ha_state()
-                else:
-                    _LOGGER.debug(f"TemperatureChange: Not enough data for calculation (have {len(self._history)} records)")
 
             except (ValueError, TypeError) as e:
                 _LOGGER.debug(f"TemperatureChange: Error processing update: {e}")
                 pass
+
+    def _recalculate(self, now: datetime) -> bool:
+        """Temperature trend (°C/h) over the last hour at ``now``.
+
+        Least-squares slope of the sample-and-hold series resampled every
+        TEMPERATURE_TREND_STEP minutes, so two readings a few minutes apart
+        after a steady hour count as what they are (a small change), and the
+        trend falls to 0 while the temperature holds. Needs at least
+        TEMPERATURE_TREND_MIN_SPAN minutes. Returns True if computed.
+        """
+        series = held_series(self._history, now, 60)
+        if len(series) < 2:
+            return False
+        t0 = series[0][0]
+        span = (series[-1][0] - t0).total_seconds() / 60.0
+        if span < TEMPERATURE_TREND_MIN_SPAN:
+            return False
+        times, values = [], []
+        x, i = 0.0, 0
+        while x <= span + 1e-9:
+            when = t0 + timedelta(minutes=x)
+            while i + 1 < len(series) and series[i + 1][0] <= when:
+                i += 1
+            times.append(x)
+            values.append(series[i][1])
+            x += TEMPERATURE_TREND_STEP
+        n = len(times)
+        t_mean = sum(times) / n
+        v_mean = sum(values) / n
+        denominator = sum((t - t_mean) ** 2 for t in times)
+        if denominator <= 0:
+            return False
+        slope = sum((t - t_mean) * (v - v_mean) for t, v in zip(times, values)) / denominator
+        self._state = round(slope * 60.0, 2) + 0.0  # + 0.0: no -0.0
+        return True
+
+    async def _async_refresh(self, now=None) -> None:
+        """Recompute while the temperature holds its value (no new readings)."""
+        if self._recalculate(dt_util.utcnow()):
+            self.async_write_ha_state()
 
     @property
     def native_value(self) -> float | None:
@@ -2494,10 +2520,7 @@ class LocalForecastEnhancedSensor(_SagerSkyMixin, LocalWeatherForecastEntity):
                 _LOGGER.debug(f"Enhanced: Convective risk={convective_risk} (Td={dewpoint_str}°C)")
 
         # Add adjustments to forecast text
-        if adjustment_details:
-            enhanced_text = f"{base_text}. {', '.join(adjustment_details)}"
-        else:
-            enhanced_text = base_text
+        enhanced_text = join_forecast_text(base_text, adjustment_details)
 
         # Calculate confidence
         zambretti_num = zambretti[1] if len(zambretti) > 1 else 0

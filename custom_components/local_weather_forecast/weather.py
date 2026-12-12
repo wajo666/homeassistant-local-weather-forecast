@@ -2069,7 +2069,8 @@ class LocalWeatherForecastWeather(WeatherEntity):
             pressure_model,
             temp_model,
             zambretti,
-            wind_direction=int(wind_dir),
+            # None = no direction measured: no wind correction
+            wind_direction=int(wind_dir) if self.wind_bearing is not None else None,
             wind_speed=float(wind_speed),
             latitude=latitude,
             elevation=elevation,

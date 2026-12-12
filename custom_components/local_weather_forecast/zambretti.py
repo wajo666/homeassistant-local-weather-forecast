@@ -121,7 +121,7 @@ def _map_zambretti_to_letter(z: int) -> str:
 
 
 def zambretti_wind_factors(
-    wind_direction: float, wind_speed: float, hemisphere: str = "north"
+    wind_direction: float | None, wind_speed: float, hemisphere: str = "north"
 ) -> tuple[int, int]:
     """Zambretti wind correction factors.
 
@@ -134,8 +134,11 @@ def zambretti_wind_factors(
     Returns:
         (wind_fak, speed_fak): wind_fak 2 = south (135-225°), 0 = north
         (315-45°), 1 = east/west; speed_fak 0 when calm (< 1 m/s), else 1.
-        The Zambretti number is raised by wind_fak * speed_fak.
+        The Zambretti number is raised by wind_fak * speed_fak. An unknown
+        direction (None) gives no wind correction at all.
     """
+    if wind_direction is None:
+        return 0, 0
     speed_fak = 1 if wind_speed >= 1 else 0
     if hemisphere == "south":
         wind_direction = (wind_direction + 180) % 360
