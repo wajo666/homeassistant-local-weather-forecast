@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.4.0] - 2026-12-12
+
 ### Fixed
 - **Day/night of the forecast hours outside Central Europe** — sunrise and sunset were taken for the UTC calendar date, so daytime hours east of ~90° E and west of ~90° W (Australia, New Zealand, East Asia, the Americas) were shown as night (`clear-night` by day). Beyond the polar circles a fixed 07–19 h day was used (`sunny` in the polar night). Day/night now comes from the sun position at the station
 - **Temperature jumps of 2.5–3 °C between two forecast hours** — every hour took the whole change since now from its own forecast code, so the curve jumped when the code changed (ensemble, barometric periods, Sager). Each hour now continues the previous one; rain cooling builds up over about 3 h instead of starting in the first hour
