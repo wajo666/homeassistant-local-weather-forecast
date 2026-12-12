@@ -315,8 +315,12 @@ class ForecastVerifier:
         bucket edges (3/4, 6/7, 12/13 h).
         """
         lead = int(lead_hours)
-        if lead_bucket(lead) is None:
+        if lead < 1:
             return 0.0
+        # Beyond 24 h (daily forecast) the last bucket goes on: the learned
+        # error is mostly a time-of-day bias of the model, and stopping at
+        # 24 h stepped the curve by the whole correction
+        lead = min(lead, LEAD_BUCKETS[-1][1])
         hour = dt_util.as_local(target).hour
         mids = [(low + high) / 2.0 for low, high in LEAD_BUCKETS]
         values = [self._bucket_correction(model, f"{low}-{high}", hour) for low, high in LEAD_BUCKETS]

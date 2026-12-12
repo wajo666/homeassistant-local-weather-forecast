@@ -32,6 +32,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Sager model**: the rain probability sensor showed no Zambretti/Negretti weights although it used both
 - **klx** solar sensors were read as W/m²
 - **Today's high/low ignored the measurements** — the hours already past were estimated from the daily curve and moved with the current temperature (e.g. a low of −2.7 °C after −2.9 °C was measured). They now come from the temperature sensor's statistics since midnight
+- **Temperature drop at sunrise** — the dew-point limit and the humid-night offset ended when the sun rose, while the morning minimum comes about an hour later; the curve dropped by 2–4 °C in one hour on humid nights (e.g. −4.5 → −6.4 °C). Both now change smoothly; the humid-night offset is no longer added on top of a night reading that already contains it
+- **Hourly curve started at the full hour** — a reading taken at 07:45 was used as the 07:00 value, so mornings came out too warm and evenings too cold (up to ~1 °C). The curve now starts at the real time of the reading (all models)
+- **Learned correction stopped after 24 h** — the hours 25–72 used by the daily forecast had none, so the curve stepped by the whole correction (up to ±4 °C). The 13–24 h correction now goes on
+
+  In the one-year check (all four models) these cut hour-to-hour jumps over 2.5 °C by 46–68 % and lowered the error of tomorrow's low (no model or season got worse). A larger day/night range taken from the station's statistics and a stronger fog damping were tested as well and not taken: they made the hourly forecast worse
 - **High/low of tomorrow and the day after jumped by ~1 °C per hour** — they followed the current temperature, so morning updates came out colder and evening ones warmer. Successive forecasts are now averaged (each hour a fifth of the new value); in the one-year check this cut the hour-to-hour change by about 75 % and slightly lowered the error for every model and season
 
 All temperature changes were checked against one year of hourly station history (forecast vs. measured, all models) and a world-wide set of locations (both hemispheres, polar day and night).

@@ -685,7 +685,8 @@ class HourlyForecastGenerator:
         # ═══════════════════════════════════════════════════════════════
         forecasts = []
         # Align forecast points to full hours; hour 0 is the current hour.
-        now = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+        real_now = datetime.now(timezone.utc)
+        now = real_now.replace(minute=0, second=0, microsecond=0)
         rain_calc = RainProbabilityCalculator()
         previous_temp = None  # unrounded, keeps the curve continuous
 
@@ -860,7 +861,9 @@ class HourlyForecastGenerator:
                 current_temp=self.temperature_model.current_temp,
                 temp_trend=self.temperature_model.change_rate_1h,
                 forecast_code=forecast_num if forecast_num is not None else 13,  # Use selected forecast code
-                current_hour=now.hour,
+                # Real time of the measurement: the curve starts there, not at
+                # the full hour the forecast hours are counted from
+                current_hour=real_now.hour + real_now.minute / 60.0,
                 latitude=self.latitude,
                 longitude=self.longitude,
                 humidity=getattr(self.temperature_model, 'humidity', None),
@@ -1124,8 +1127,11 @@ class HourlyForecastGenerator:
         # Prepare weather data dict
         # Forecast points are aligned to full hours (like other HA weather
         # integrations); hour 0 is the current hour.
+        real_now = datetime.now(timezone.utc)
         weather_data = {
-            "start_time": datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0),
+            "start_time": real_now.replace(minute=0, second=0, microsecond=0),
+            # Real time of the measurement (UTC hour with minutes)
+            "now_hour": real_now.hour + real_now.minute / 60.0,
             "wind_speed": self.wind_speed,
             "temperature": self.temperature_model.current_temp,
             "pressure": self.pressure_model.current_pressure,

@@ -395,7 +395,9 @@ Negretti & Zambra, Enhanced):
 | **Day/night range** | Typical range from the noon sun height (≈4 °C mid-latitude winter, ≈7 °C summer), scaled by sky cover, humidity and wind: clear calm nights cool much more than cloudy windy ones. |
 | **Sky cover** | Measured by the solar radiation sensor for the next hours, then taken from the forecast model. |
 | **Nowcast** | The part of the measured 1-hour trend that the daily curve does not explain (front, clouds arriving or clearing) steers the first 2–3 hours. |
-| **Dew point limit** | At night the temperature is not forecast much below the dew point (dew/frost/fog release heat). |
+| **Dew point limit** | The temperature is not forecast much below the dew point (dew/frost/fog release heat), at any hour, so the curve does not drop when the sun rises. |
+| **Humid / dry nights** | Humid air cools less at night, very dry air more (up to ±0.6 °C). The offset builds up from the afternoon maximum to the morning minimum and fades as the temperature rises again; a night reading already contains it. |
+| **Real-time start** | The curve starts at the time of the reading (e.g. 07:45), not at the full hour the forecast hours are counted from. |
 | **Fine-weather tendency** | High pressure warms in summer but cools in winter (low sun cannot balance the night-time heat loss). |
 | **Precipitation cooling** | Rain, showers and storms in the forecast cool the air towards its wet-bulb temperature (a lot in dry air, almost nothing in saturated air), building up over about 3 hours. Unsettled and wet forecasts have no other cooling trend. |
 | **Continuous curve** | Each hour continues the previous one, so the curve does not jump when the forecast code changes from one hour to the next. |
@@ -410,6 +412,7 @@ compares it with the measured temperature. The mean error is learned per lead
 time (1–3 h, 4–6 h, 7–12 h, 13–24 h, interpolated between them so there is no
 step at their edges) and hour of day, and subtracted from new
 forecasts once enough samples exist (10 verified days per lead bucket and hour).
+Beyond 24 h (daily forecast) the 13–24 h correction for that hour of day goes on.
 All forecasts of one lead bucket made for the same hour count as one sample,
 because they are checked against the same weather.
 This adapts the forecast to your microclimate and sensor placement. The dew point

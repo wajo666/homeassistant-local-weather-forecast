@@ -422,7 +422,9 @@ def generate_enhanced_hourly_forecast(
             current_temp=weather_data.get("temperature", 15.0),
             temp_trend=weather_data.get("temperature_trend", 0.0),
             forecast_code=forecast_code,
-            current_hour=start_time.hour if start_time else datetime.now(timezone.utc).hour,
+            current_hour=weather_data.get(
+                "now_hour", start_time.hour if start_time else datetime.now(timezone.utc).hour
+            ),
             latitude=weather_data.get("latitude", solar.FALLBACK_LATITUDE),
             longitude=weather_data.get("longitude", solar.FALLBACK_LONGITUDE),
             humidity=weather_data.get("humidity"),
@@ -484,7 +486,7 @@ def calculate_weather_aware_temperature(
     current_temp: float,
     temp_trend: float,
     forecast_code: int,
-    current_hour: int,
+    current_hour: float,
     latitude: float = solar.FALLBACK_LATITUDE,
     longitude: float = solar.FALLBACK_LONGITUDE,
     humidity: float | None = None,
@@ -519,7 +521,9 @@ def calculate_weather_aware_temperature(
         current_temp: Current temperature in °C
         temp_trend: Measured temperature trend in °C/h (last hour)
         forecast_code: Forecast code (0-25) from unified mapping
-        current_hour: Current hour of day (0-23)
+        current_hour: Current UTC hour of day (0-23), may carry the minutes
+            (e.g. 7.75): the curve then starts at that time, while `hour`
+            still counts from the full hour
         latitude: Location latitude (for sun calculations)
         longitude: Location longitude (for sun calculations)
         humidity: Relative humidity % (optional)
@@ -567,11 +571,17 @@ def calculate_weather_aware_temperature(
     # ═══════════════════════════════════════
     # Simple damped accumulation: trend weakens with time
     # Reflects uncertainty increase and synoptic changes
-    trend_change = 0.0
-    damping = 0.90  # 10% decay per hour
+    # Hours from the real time of the measurement (current_hour may carry
+    # minutes) to the forecast hour, which starts at the full hour
+    try:
+        _now_h = float(current_hour)
+    except (TypeError, ValueError):
+        _now_h = float(datetime.now(timezone.utc).hour)
+    lead = max(0.0, math.floor(_now_h) + hour - _now_h)
 
-    for h in range(hour):
-        trend_change += forecast_bias * (damping ** h)
+    damping = 0.90  # 10% decay per hour
+    # Sum of forecast_bias * damping**h over the lead (continuous form)
+    trend_change = forecast_bias * (1.0 - damping ** lead) / (1.0 - damping)
 
     # Cap to prevent extreme values (±6°C over 48h is realistic)
     trend_change = max(-6.0, min(6.0, trend_change))
@@ -603,7 +613,7 @@ def calculate_weather_aware_temperature(
         now_hour = float(current_hour)
     except (TypeError, ValueError):
         now_hour = float(current_time.hour)
-    future_abs_hour = now_hour + hour
+    future_abs_hour = math.floor(now_hour) + hour
     future_doy = doy + int(future_abs_hour // 24)
     future_doy = (future_doy - 1) % 365 + 1
     future_hour_of_day = future_abs_hour % 24
@@ -621,7 +631,7 @@ def calculate_weather_aware_temperature(
         measured_factor = get_diurnal_amplitude_factor(
             cloud_cover=cloud_cover, humidity=humidity, wind_speed=wind_speed,
         )
-        w_measured = math.exp(-hour / 6.0)
+        w_measured = math.exp(-lead / 6.0)
         sky_factor = w_measured * measured_factor + (1.0 - w_measured) * code_factor
     else:
         sky_factor = code_factor
@@ -641,10 +651,9 @@ def calculate_weather_aware_temperature(
         expected_rate = amplitude * (current_diurnal_pos - prev_pos)  # °C/h
         residual_rate = max(-2.0, min(2.0, float(temp_trend) - expected_rate))
         tau = 2.0
-        nowcast_change = residual_rate * tau * (1.0 - math.exp(-hour / tau))
+        nowcast_change = residual_rate * tau * (1.0 - math.exp(-lead / tau))
 
     future_solar_time = solar.solar_hour(future_hour_of_day, lon, future_doy)
-    future_is_night = solar.solar_elevation_deg(lat, future_doy, future_solar_time) <= 0
 
     # ═══════════════════════════════════════
     # 4. WEATHER CONDITION ADJUSTMENTS
@@ -662,7 +671,7 @@ def calculate_weather_aware_temperature(
         weather_adjustment = _rain_cooling(forecast_code, current_temp, humidity)
     # Rain cooling sets in over a few hours (evaporation, cold outflow), not
     # as a step in the first forecast hour
-    weather_adjustment *= 1.0 - math.exp(-hour / WEATHER_COOLING_TAU_H)
+    weather_adjustment *= 1.0 - math.exp(-lead / WEATHER_COOLING_TAU_H)
 
     # NOTE: No lapse-rate (elevation) correction here. current_temp is
     # measured at the station, so it already reflects the station elevation;
@@ -672,13 +681,19 @@ def calculate_weather_aware_temperature(
     # 5. HUMIDITY EFFECT ON NIGHT COOLING
     # ═══════════════════════════════════════
     # Moist air radiates less heat away at night (slower cooling), very dry
-    # air radiates more. No effect during the day.
+    # air radiates more. The offset builds up as the curve falls from the
+    # afternoon maximum to the morning minimum and goes away as it rises
+    # again (diurnal position), so it never steps at sunrise or sunset; a
+    # night measurement already contains the part built up until now.
     humidity_effect = 0.0
-    if future_is_night and humidity is not None and 0 <= humidity <= 100:
+    if humidity is not None and 0 <= humidity <= 100:
         if humidity > 70:
-            humidity_effect = (humidity - 70) * 0.02  # Up to +0.6°C at 100%
+            night_offset = (humidity - 70) * 0.02  # Up to +0.6°C at 100%
         elif humidity < 40:
-            humidity_effect = (humidity - 40) * 0.015  # Up to -0.6°C at 0%
+            night_offset = (humidity - 40) * 0.015  # Up to -0.6°C at 0%
+        else:
+            night_offset = 0.0
+        humidity_effect = night_offset * (current_diurnal_pos - future_diurnal_pos)
 
     # NOTE: Wind chill and heat index are NOT applied. They describe how the
     # air FEELS (apparent temperature), not the air temperature itself. The
@@ -695,8 +710,10 @@ def calculate_weather_aware_temperature(
     # ═══════════════════════════════════════
     # When the air cools to the dew point, dew/frost/fog form and release
     # latent heat; screen temperature rarely falls more than ~1.5 °C below
-    # the evening dew point. Cooling beyond that is strongly damped.
-    if future_is_night and isinstance(dewpoint, (int, float)):
+    # the evening dew point. Cooling beyond that is strongly damped. Applied
+    # at every hour: the morning minimum comes after sunrise, and releasing
+    # the limit at sunrise dropped the curve by several degrees.
+    if isinstance(dewpoint, (int, float)):
         floor = float(dewpoint) - 1.5
         if predicted < floor:
             predicted = floor + (predicted - floor) * 0.3
