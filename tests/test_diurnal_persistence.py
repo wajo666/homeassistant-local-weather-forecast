@@ -48,9 +48,15 @@ def _forecasts(temps):
 
 
 def test_generator_blends_by_the_proven_weight_and_keeps_pairs():
-    from freezegun import freeze_time
-
+    from custom_components.local_weather_forecast import forecast_calculator
     from custom_components.local_weather_forecast.forecast_calculator import HourlyForecastGenerator
+
+    class _Now(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return NOW
+
+    freeze_time = lambda _t: patch.object(forecast_calculator, "datetime", _Now)
 
     gen = HourlyForecastGenerator.__new__(HourlyForecastGenerator)
     gen.persistence = {1: 20.0, 2: 24.0}
