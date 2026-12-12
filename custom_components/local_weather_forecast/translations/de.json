@@ -60,7 +60,8 @@
           "enable_sager": "Sager Weathercaster",
           "enable_analog": "Analogprognose aus der Geschichte dieser Station",
           "analog_history_import": "Beim ersten Start bis zu 365 Tage Recorder-Statistiken importieren",
-          "enable_rain_mos": "Regenwahrscheinlichkeit mit MOS-Regression lernen (benötigt Regensensor)"
+          "enable_rain_mos": "Regenwahrscheinlichkeit mit MOS-Regression lernen (benötigt Regensensor)",
+          "rain_gauge_heated": "Regenmesser ist beheizt (misst Schnee)"
         },
         "data_description": {
           "pressure_sensor": "Barometrischer Drucksensor (erforderlich). Unterstützt hPa, mbar, inHg, mmHg - automatisch konvertiert.",
@@ -75,7 +76,8 @@
           "enable_sager": "Drittes Vorhersagemodell in Enhanced: nutzt die Windrichtung und ihre Änderung über 6 h. Benötigt einen Windrichtungssensor, sonst wird es nicht verwendet.",
           "enable_analog": "Führt ein stündliches Protokoll der Messwerte dieser Station und sucht die ähnlichsten vergangenen Stunden derselben Jahreszeit. Was danach folgte, wird in die nächsten 24 Stunden eingemischt, aber erst wenn es an dieser Station kleinere Fehler als die aktuelle Prognose gezeigt hat.",
           "analog_history_import": "Füllt das leere Protokoll einmalig aus den Langzeitstatistiken von Home Assistant (Sensoren mit State Class), damit die Analogprognose nicht wochenlang auf Daten warten muss. Die Windrichtung wird nicht importiert.",
-          "enable_rain_mos": "Lernt, wie die vorhergesagte Regenchance, Drucktendenz, Feuchte, Taupunktdifferenz, Windrichtung und Bewölkung mit dem Regen zusammenhängen, den der Regenmesser dieser Station gemessen hat (logistische Regression). Ersetzt die einfache Kalibrierung erst, wenn sie einen kleineren Fehler gezeigt hat. Ohne Regensensor wird sie nicht verwendet."
+          "enable_rain_mos": "Lernt, wie die vorhergesagte Regenchance, Drucktendenz, Feuchte, Taupunktdifferenz, Windrichtung und Bewölkung mit dem Regen zusammenhängen, den der Regenmesser dieser Station gemessen hat (logistische Regression). Ersetzt die einfache Kalibrierung erst, wenn sie einen kleineren Fehler gezeigt hat. Ohne Regensensor wird sie nicht verwendet.",
+          "rain_gauge_heated": "Einschalten, wenn der Regenmesser Schnee schmilzt (beheizt). Dann werden auch Stunden bei 2 °C und darunter zum Lernen und Prüfen der Niederschlagsvorhersage verwendet. Ein unbeheizter Regenmesser erfasst keinen Schnee, daher werden diese Stunden standardmäßig übersprungen."
         }
       }
     },

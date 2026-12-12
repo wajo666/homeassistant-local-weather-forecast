@@ -194,3 +194,18 @@ class TestImportStatistics:
             )
         # dry, wet, and a cold hour an unheated gauge cannot judge
         assert [r.rain_mm for r in log.records()] == [0.0, 1.0, None]
+
+    async def test_import_heated_gauge_keeps_cold_hours(self):
+        log = _log()
+        p1, p2 = _patch_stats({
+            "sensor.p": _stats_rows(3, lambda i: 1013.0),
+            "sensor.t": _stats_rows(3, lambda i: 10.0 if i < 2 else 0.0),
+            "sensor.r": _stats_rows(3, lambda i: [0.0, 2.0, 1.0][i], key="max"),
+        })
+        with p1, p2:
+            await log.async_import_statistics(
+                _hass({"sensor.p": "hPa", "sensor.t": "°C", "sensor.r": "mm/h"}),
+                {"pressure": "sensor.p", "temperature": "sensor.t", "rain_rate": "sensor.r"},
+                now=NOW, pressure_type="relative", elevation=0.0, heated_gauge=True,
+            )
+        assert [r.rain_mm for r in log.records()] == [0.0, 1.0, 1.0]

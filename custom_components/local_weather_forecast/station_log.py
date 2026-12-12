@@ -33,7 +33,8 @@ MAX_RECORDS = 17520
 SAVE_DELAY = 300
 # Units the recorder converts the statistics to (its unit classes)
 IMPORT_UNITS = {"pressure": "hPa", "temperature": "°C", "speed": "m/s"}
-# Unheated rain gauges miss snow: colder hours are not judged (°C)
+# Unheated rain gauges miss snow: colder hours are not judged (°C) unless
+# the gauge is heated
 RAIN_JUDGE_MIN_TEMP = 2.0
 
 
@@ -179,13 +180,15 @@ class StationLog:
         now: datetime | None = None,
         pressure_type: str = PRESSURE_TYPE_RELATIVE,
         elevation: float = 0.0,
+        heated_gauge: bool = False,
     ) -> int:
         """Fill the log from the recorder's hourly statistics.
 
         sensors: "pressure", "temperature", "humidity", "wind_speed",
         "rain_rate" (and "wind_direction", which is not imported: hourly
         means of an angle are meaningless). Sensors without statistics are
-        skipped. Returns the number of hours imported.
+        skipped. Returns the number of hours imported. heated_gauge: the
+        rain gauge measures snow too, so cold hours are judged.
         """
         now = (now or datetime.now(timezone.utc)).replace(minute=0, second=0, microsecond=0)
         pressure_id = sensors.get("pressure")
@@ -254,7 +257,7 @@ class StationLog:
             dp3 = round(p - sea_level[before], 2) if before in sea_level else None
             temp = temperature.get(t)
             rain = None
-            if has_rain and t in rain_max and (temp is None or temp > RAIN_JUDGE_MIN_TEMP):
+            if has_rain and t in rain_max and (heated_gauge or temp is None or temp > RAIN_JUDGE_MIN_TEMP):
                 rain = 1.0 if rain_max[t] > 0 else 0.0
             rows.append(HourRecord(
                 t=t, p=p, dp3=dp3,

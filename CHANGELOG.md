@@ -46,6 +46,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 All temperature changes were checked against one year of hourly station history (forecast vs. measured, all models) and a world-wide set of locations (both hemispheres, polar day and night).
 
 ### Added
+- **Heated rain gauge option** (`rain_gauge_heated`, default off) — hours at ≤ 2 °C were never judged, because an unheated gauge misses snow. With a heated gauge they are now used too, so the precipitation forecast also learns in winter
 - **All text forecasts on the weather entity**: `forecast_model`, `forecast_text` (the forecast of the selected model) and `forecast_enhanced`, next to `forecast_zambretti`, `forecast_negretti_zambra` and `forecast_sager`
 
 

@@ -448,7 +448,7 @@ The integration also learns from its own sensors, all offline:
 
 | What | Needs | How |
 |------|-------|-----|
-| **Precipitation probability** | Rain sensor | Each hourly probability is checked against the rain sensor: did it rain in that hour? Per lead time and 10 % probability band, the general value is blended with how often it really rained here (after 30 checks per band; the general value keeps the weight of 50 checks). Hours at ≤ 2 °C are not judged (unheated gauges miss snow). |
+| **Precipitation probability** | Rain sensor | Each hourly probability is checked against the rain sensor: did it rain in that hour? Per lead time and 10 % probability band, the general value is blended with how often it really rained here (after 30 checks per band; the general value keeps the weight of 50 checks). Hours at ≤ 2 °C are not judged (unheated gauges miss snow), unless the gauge is marked as heated (`rain_gauge_heated`). |
 | **Days 2–3 probability** | — / rain sensor | A barometer has little skill beyond ~24 h, so the daily probability is pulled towards the climate: tomorrow keeps 85 %, the day after 70 % of the forecast value, the rest is the station's share of wet days (learned from the rain sensor after 14 days), or 50 % ("unknown") without one. |
 | **Pressure trend** | — | Every hour the pressure and its 3-hour tendency are stored; 3, 6, 12 and 24 h later the change that really followed is compared with a straight continuation. The learned share replaces the default damping as samples accumulate. |
 
@@ -592,6 +592,7 @@ Go to **Settings** → **Integrations** → **Local Weather Forecast** → **Con
 - Analog forecast on/off (`enable_analog`, default on; needs the weather entity)
 - History import for the analog forecast (`analog_history_import`, default on; runs once while the log is empty)
 - Rain probability MOS on/off (`enable_rain_mos`, default on; needs a rain sensor and the weather entity)
+- Heated rain gauge (`rain_gauge_heated`, default off): the gauge melts snow, so hours at ≤ 2 °C are also used to learn and check the precipitation forecast (rain calibration, rain MOS, analog rain, station log and its history import)
 
 | Forecast model | Uses |
 |----------------|------|

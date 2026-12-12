@@ -83,6 +83,7 @@ from .const import (
     CONF_ELEVATION,
     CONF_ENABLE_ANALOG,
     CONF_ENABLE_RAIN_MOS,
+    CONF_RAIN_GAUGE_HEATED,
     CONF_ENABLE_WEATHER_ENTITY,
     CONF_FORECAST_MODEL,
     CONF_HEMISPHERE,
@@ -101,6 +102,7 @@ from .const import (
     DEFAULT_ELEVATION,
     DEFAULT_ENABLE_ANALOG,
     DEFAULT_ENABLE_RAIN_MOS,
+    DEFAULT_RAIN_GAUGE_HEATED,
     DEFAULT_ENABLE_WEATHER_ENTITY,
     DEFAULT_FORECAST_MODEL,
     DEFAULT_PRESSURE_TYPE,
@@ -155,7 +157,7 @@ from .sager import (
     sager_latitude,
 )
 from .analog import AnalogForecast, find_analogs
-from .station_log import HourRecord, StationLog
+from .station_log import RAIN_JUDGE_MIN_TEMP, HourRecord, StationLog
 from .verification import ForecastVerifier, rain_mos_features
 
 _LOGGER = logging.getLogger(__name__)
@@ -2285,12 +2287,13 @@ class LocalWeatherForecastWeather(WeatherEntity):
     def _hour_wet(self, hour_start: datetime) -> bool | None:
         """Was precipitation measured in this hour? None if it cannot be judged.
 
-        Unheated rain gauges miss snow, so cold hours (≤ 2 °C) are not judged.
+        Unheated rain gauges miss snow, so cold hours (≤ 2 °C) are not judged,
+        unless the gauge is marked as heated (rain_gauge_heated).
         """
         if not self._rain_sensor_ok():
             return None
         temperature = self.native_temperature
-        if temperature is not None and temperature <= 2.0:
+        if temperature is not None and temperature <= RAIN_JUDGE_MIN_TEMP and not self._rain_gauge_heated():
             return None
         return hour_start.isoformat() in self._wet_hours
 
@@ -2300,6 +2303,9 @@ class LocalWeatherForecastWeather(WeatherEntity):
     def _get_config_default(self, key: str, default):
         value = self._get_config(key)
         return default if value is None else value
+
+    def _rain_gauge_heated(self) -> bool:
+        return bool(self._get_config_default(CONF_RAIN_GAUGE_HEATED, DEFAULT_RAIN_GAUGE_HEATED))
 
     def _analog_enabled(self) -> bool:
         return bool(self._get_config_default(CONF_ENABLE_ANALOG, DEFAULT_ENABLE_ANALOG))
@@ -2378,6 +2384,7 @@ class LocalWeatherForecastWeather(WeatherEntity):
             sensors,
             pressure_type=self._get_config(CONF_PRESSURE_TYPE) or DEFAULT_PRESSURE_TYPE,
             elevation=float(elevation),
+            heated_gauge=self._rain_gauge_heated(),
         )
         _LOGGER.info("Station log: %d hours imported from recorder statistics (%d days)", n, log.days())
         await self._async_initial_analog(dt_util.utcnow())

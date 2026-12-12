@@ -118,7 +118,7 @@ class TestDaysTwoThreeProbability:
 
 class TestWeatherEntityRainTracking:
     @staticmethod
-    def _entity(rate, temperature=12.0):
+    def _entity(rate, temperature=12.0, heated=None):
         from custom_components.local_weather_forecast.weather import LocalWeatherForecastWeather
 
         class Ent(LocalWeatherForecastWeather):
@@ -126,7 +126,8 @@ class TestWeatherEntityRainTracking:
 
         ent = Ent.__new__(Ent)
         ent._wet_hours = set()
-        ent._get_config = lambda key: "sensor.rain" if key == "rain_rate_sensor" else None
+        config = {"rain_rate_sensor": "sensor.rain", "rain_gauge_heated": heated}
+        ent._get_config = config.get
         ent._read_float_state = lambda eid, default=None: rate
         ent._current_rain_rate = lambda: rate or 0.0
         return ent
@@ -140,6 +141,17 @@ class TestWeatherEntityRainTracking:
 
     def test_cold_hours_not_judged(self):
         ent = self._entity(0.0, temperature=1.0)
+        assert ent._hour_wet(datetime(2026, 1, 1, 5, tzinfo=timezone.utc)) is None
+
+    def test_heated_gauge_judges_cold_hours(self):
+        ent = self._entity(0.8, temperature=-3.0, heated=True)
+        now = datetime(2026, 1, 1, 5, 20, tzinfo=timezone.utc)
+        ent._note_rain(now)
+        assert ent._hour_wet(now.replace(minute=0)) is True
+        assert ent._hour_wet(now.replace(hour=4, minute=0)) is False
+
+    def test_unheated_is_the_default(self):
+        ent = self._entity(0.0, temperature=1.0, heated=False)
         assert ent._hour_wet(datetime(2026, 1, 1, 5, tzinfo=timezone.utc)) is None
 
     def test_unavailable_sensor_not_judged(self):

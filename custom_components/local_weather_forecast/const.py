@@ -34,6 +34,7 @@ CONF_ENABLE_SAGER: Final = "enable_sager"  # v3.2.0+ - Sager Weathercaster (need
 CONF_ENABLE_ANALOG: Final = "enable_analog"  # v3.3.0+ - Analog forecast from the station log
 CONF_ANALOG_HISTORY_IMPORT: Final = "analog_history_import"  # v3.3.0+ - Fill the log from recorder statistics
 CONF_ENABLE_RAIN_MOS: Final = "enable_rain_mos"  # v3.3.0+ - Rain probability MOS (needs rain sensor)
+CONF_RAIN_GAUGE_HEATED: Final = "rain_gauge_heated"  # v3.3.0+ - Gauge melts snow: cold hours are judged
 
 # Hemisphere options (v3.1.4+)
 HEMISPHERE_NORTH: Final = "north"  # Northern hemisphere (latitude >= 0)
@@ -63,6 +64,7 @@ DEFAULT_ENABLE_SAGER: Final = True
 DEFAULT_ENABLE_ANALOG: Final = True
 DEFAULT_ANALOG_HISTORY_IMPORT: Final = True
 DEFAULT_ENABLE_RAIN_MOS: Final = True
+DEFAULT_RAIN_GAUGE_HEATED: Final = False
 
 # Languages (available in UI configuration)
 LANGUAGES: Final = {

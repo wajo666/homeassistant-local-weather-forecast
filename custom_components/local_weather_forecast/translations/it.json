@@ -60,7 +60,8 @@
           "enable_sager": "Sager Weathercaster",
           "enable_analog": "Previsione per analogia dalla storia di questa stazione",
           "analog_history_import": "Importa fino a 365 giorni di statistiche del recorder al primo avvio",
-          "enable_rain_mos": "Impara la probabilità di pioggia con regressione MOS (richiede sensore di pioggia)"
+          "enable_rain_mos": "Impara la probabilità di pioggia con regressione MOS (richiede sensore di pioggia)",
+          "rain_gauge_heated": "Pluviometro riscaldato (misura la neve)"
         },
         "data_description": {
           "pressure_sensor": "Sensore di pressione barometrica (obbligatorio). Supporta hPa, mbar, inHg, mmHg - conversione automatica.",
@@ -75,7 +76,8 @@
           "enable_sager": "Terzo modello di previsione in Enhanced: usa la direzione del vento e la sua variazione in 6 h. Richiede un sensore di direzione del vento, altrimenti non viene usato.",
           "enable_analog": "Tiene un registro orario delle misure di questa stazione e cerca le ore passate più simili della stessa stagione. Ciò che le ha seguite viene miscelato nelle prossime 24 ore, ma solo dopo aver mostrato errori minori della previsione attuale in questa stazione.",
           "analog_history_import": "Riempie una volta il registro vuoto dalle statistiche a lungo termine di Home Assistant (sensori con state class), così la previsione per analogia non deve aspettare settimane. La direzione del vento non viene importata.",
-          "enable_rain_mos": "Impara come la probabilità di pioggia prevista, la tendenza della pressione, l'umidità, la differenza tra temperatura e punto di rugiada, la direzione del vento e la nuvolosità si legano alla pioggia misurata dal pluviometro di questa stazione (regressione logistica). Sostituisce la calibrazione semplice solo dopo aver mostrato un errore minore. Senza sensore di pioggia non viene usata."
+          "enable_rain_mos": "Impara come la probabilità di pioggia prevista, la tendenza della pressione, l'umidità, la differenza tra temperatura e punto di rugiada, la direzione del vento e la nuvolosità si legano alla pioggia misurata dal pluviometro di questa stazione (regressione logistica). Sostituisce la calibrazione semplice solo dopo aver mostrato un errore minore. Senza sensore di pioggia non viene usata.",
+          "rain_gauge_heated": "Attivare se il pluviometro scioglie la neve (riscaldato). Allora anche le ore a 2 °C o meno servono per imparare e verificare la previsione delle precipitazioni. Un pluviometro non riscaldato non rileva la neve, quindi queste ore vengono saltate per impostazione predefinita."
         }
       }
     },

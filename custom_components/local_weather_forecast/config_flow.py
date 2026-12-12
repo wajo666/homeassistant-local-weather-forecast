@@ -18,6 +18,7 @@ from .const import (
     CONF_ENABLE_ANALOG,
     CONF_ANALOG_HISTORY_IMPORT,
     CONF_ENABLE_RAIN_MOS,
+    CONF_RAIN_GAUGE_HEATED,
     CONF_ENABLE_WEATHER_ENTITY,
     CONF_FORECAST_MODEL,
     CONF_HEMISPHERE,
@@ -36,6 +37,7 @@ from .const import (
     DEFAULT_ENABLE_ANALOG,
     DEFAULT_ANALOG_HISTORY_IMPORT,
     DEFAULT_ENABLE_RAIN_MOS,
+    DEFAULT_RAIN_GAUGE_HEATED,
     DEFAULT_ENABLE_WEATHER_ENTITY,
     DEFAULT_FORECAST_MODEL,
     DEFAULT_HEMISPHERE,
@@ -789,6 +791,11 @@ class LocalWeatherForecastOptionsFlow(config_entries.OptionsFlow):
                 vol.Optional(
                     CONF_ENABLE_RAIN_MOS,
                     default=current_config.get(CONF_ENABLE_RAIN_MOS, DEFAULT_ENABLE_RAIN_MOS),
+                ): selector.BooleanSelector(),
+                # Heated gauge: it measures snow too, so cold hours are judged
+                vol.Optional(
+                    CONF_RAIN_GAUGE_HEATED,
+                    default=current_config.get(CONF_RAIN_GAUGE_HEATED, DEFAULT_RAIN_GAUGE_HEATED),
                 ): selector.BooleanSelector(),
             }
         )

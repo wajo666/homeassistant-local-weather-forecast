@@ -160,6 +160,26 @@ class TestWeatherMos:
         assert _weather({})._rain_mos_attributes("enhanced") == {}
 
 
+class TestHeatedGaugeOption:
+    def test_option_key_default_and_translations(self):
+        import json
+        from pathlib import Path
+
+        from custom_components.local_weather_forecast import const
+
+        assert const.CONF_RAIN_GAUGE_HEATED == "rain_gauge_heated"
+        assert const.DEFAULT_RAIN_GAUGE_HEATED is False
+        root = Path(__file__).parent.parent / "custom_components" / "local_weather_forecast"
+        for path in [root / "strings.json", *sorted((root / "translations").glob("*.json"))]:
+            step = json.loads(path.read_text(encoding="utf-8"))["options"]["step"]["init"]
+            assert "rain_gauge_heated" in step["data"], path.name
+            assert "rain_gauge_heated" in step["data_description"], path.name
+
+    def test_off_by_default_on_when_set(self):
+        assert _weather({"rain_rate_sensor": "sensor.r"})._rain_gauge_heated() is False
+        assert _weather({"rain_rate_sensor": "sensor.r", "rain_gauge_heated": True})._rain_gauge_heated() is True
+
+
 class TestMosOption:
     def test_option_key_default_and_translations(self):
         import json
