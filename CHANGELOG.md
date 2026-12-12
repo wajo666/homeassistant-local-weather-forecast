@@ -24,8 +24,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **0.0 °C read as 15 °C** in the sea-level pressure conversion of an absolute pressure sensor
 - **Wind correction without a wind direction sensor** — the missing direction counted as north (south of the equator as south, the most unsettled), so wind speed alone shifted the Zambretti and Negretti forecasts. Without a known direction there is no wind correction
 - **Double full stop** in the Enhanced forecast text ("improving.. High humidity")
+- **Zambretti / Negretti text flipping in light wind** — the wind correction used the instantaneous direction and speed; a vane wavering between NE and E at 1 m/s switched Negretti-Zambra between forecast B (fine) and K (showers). The correction now uses the 30-minute mean wind (vector mean direction)
+- **Sager detail sensor and weather entity disagreed** for minutes — both computed Sager separately, at different times. The detail sensor now shows the weather entity's result
 
 All temperature changes were checked against one year of hourly station history (forecast vs. measured, all models) and a world-wide set of locations (both hemispheres, polar day and night).
+
+### Added
+- **All text forecasts on the weather entity**: `forecast_model`, `forecast_text` (the forecast of the selected model) and `forecast_enhanced`, next to `forecast_zambretti`, `forecast_negretti_zambra` and `forecast_sager`
 
 
 ## [3.3.0] - 2026-12-11

@@ -391,6 +391,19 @@ class SagerTracker:
             return None
         return math.degrees(math.atan2(x, y)) % 360.0
 
+    def mean_wind(self, now: datetime) -> tuple[float | None, float | None]:
+        """Wind of the last BEARING_MEAN: (vector-mean direction, mean speed m/s).
+
+        A light wind wavers by tens of degrees from minute to minute; the
+        barometric forecasters' wind corrections use this mean so their text
+        does not flip with each gust. None = nothing measured in that time.
+        """
+        start = now - BEARING_MEAN
+        bearing = self._mean_bearing(start, now)
+        speeds = [s[3] for s in self._samples if s[3] is not None and start <= s[0] <= now]
+        speed = sum(speeds) / len(speeds) if speeds else None
+        return bearing, speed
+
     def _direction_index(self, bearing: float, latitude: float) -> int:
         """Table direction for a bearing, holding the previous compass point near an edge."""
         point = int(math.floor(bearing / 45.0 + 0.5)) % 8

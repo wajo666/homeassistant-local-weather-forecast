@@ -734,6 +734,15 @@ class LocalForecastMainSensor(LocalWeatherForecastEntity):
             p0 = self._calculate_sea_level_pressure(pressure or 1013.25, avg_temp, elevation)
 
         await self._feed_sager(p0)
+        # Zambretti/Negretti wind correction from the 30-minute mean wind, so a
+        # wavering vane in light wind does not flip the forecast text
+        mean_dir, mean_speed = get_sager_tracker(
+            self.hass, self.config_entry.entry_id
+        ).mean_wind(dt_util.utcnow())
+        if mean_dir is not None:
+            wind_direction = mean_dir
+        if mean_speed is not None:
+            wind_speed = mean_speed
 
         # Calculate wind factors
         hemisphere = self.config_entry.data.get(CONF_HEMISPHERE, DEFAULT_HEMISPHERE)
@@ -1858,12 +1867,15 @@ class LocalForecastSagerDetailSensor(_SagerSkyMixin, LocalWeatherForecastEntity)
         self._attributes = {}
 
     async def async_added_to_hass(self) -> None:
-        """Follow the main sensor (it feeds the Sager tracker)."""
+        """Follow the main sensor (it feeds the Sager tracker) and the weather entity."""
         await super().async_added_to_hass()
         self.async_on_remove(
             async_track_state_change_event(
                 self.hass,
-                [self._get_main_sensor_id()],
+                [
+                    self._get_main_sensor_id(),
+                    resolve_entity_id(self.hass, "weather.local_weather_forecast_weather"),
+                ],
                 self._handle_main_update,
             )
         )
@@ -1874,7 +1886,27 @@ class LocalForecastSagerDetailSensor(_SagerSkyMixin, LocalWeatherForecastEntity)
         await self._throttled_update(self.async_update, throttle=False)
 
     async def async_update(self, now=None) -> None:
-        """Recompute the Sager forecast."""
+        """Sager forecast: the weather entity's, else computed here.
+
+        Showing the weather entity's own result keeps both identical (they
+        were computed minutes apart, and the sky can change in between).
+        """
+        weather = self.hass.states.get(
+            resolve_entity_id(self.hass, "weather.local_weather_forecast_weather")
+        )
+        w_attrs = weather.attributes if weather is not None else {}
+        if now is None and w_attrs.get("sager_status") is not None:
+            forecast = w_attrs.get("forecast_sager")
+            ok = isinstance(forecast, (list, tuple)) and len(forecast) >= 3
+            self._state = forecast[0] if ok else None
+            self._attributes = {
+                "letter": forecast[2] if ok else None,
+                "code": forecast[1] if ok else None,
+                "wind_forecast": w_attrs.get("sager_wind_forecast"),
+                "status": w_attrs.get("sager_status"),
+                "sky_source": w_attrs.get("sager_sky_source"),
+            }
+            return
         result, status, sky_source = self._sager_state(now=now)
         attrs = sager_attributes(
             result,

@@ -46,7 +46,7 @@ Get 3-day weather forecasts using only your local sensors. No cloud services, no
 ### Optional (Enhanced Features)
 - ☀️ **Solar Radiation Sensor** (W/m² or lux) - Real-time cloud detection (if the sensor publishes a measured `cloud_coverage` attribute, that value is used; otherwise the cloud cover is estimated from the radiation)
 - 🌧️ **Rain Sensor** - Definitive precipitation detection
-- 💨 **Wind Speed + Direction** - Wind correction of the Zambretti / Negretti forecasts, `windy` condition, fog and night cooling; the wind direction also enables the **Sager Weathercaster** model
+- 💨 **Wind Speed + Direction** - Wind correction of the Zambretti / Negretti forecasts (30-minute mean wind, so a wavering vane does not flip the forecast; no correction without a direction), `windy` condition, fog and night cooling; the wind direction also enables the **Sager Weathercaster** model
 - 💨 **Wind Gust** - `windy` condition (gusts ≥ 17.2 m/s) and hail conditions
 
 ### Supported Units (Auto-Converted)
@@ -589,7 +589,7 @@ Go to **Settings** → **Integrations** → **Local Weather Forecast** → **Con
 | `sensor.local_forecast_temperaturechange` | 1-hour temperature trend (°C/h): slope of the last hour, the last reading counting until the next one; recomputed every 5 minutes, needs 30 minutes of data |
 | `sensor.local_forecast_zambretti_detail` | Zambretti forecast details |
 | `sensor.local_forecast_neg_zam_detail` | Negretti-Zambra forecast details |
-| `sensor.local_forecast_sager_detail` | Sager forecast text; attributes `letter`, `code`, `wind_forecast`, `status`, `sky_source` (only while `enable_sager` is on) |
+| `sensor.local_forecast_sager_detail` | Sager forecast text; attributes `letter`, `code`, `wind_forecast`, `status`, `sky_source` (only while `enable_sager` is on). Shows the weather entity's Sager forecast, so both are always the same |
 
 **Sager attributes** on `sensor.local_forecast_enhanced` and the weather entity:
 
@@ -600,6 +600,17 @@ Go to **Settings** → **Integrations** → **Local Weather Forecast** → **Con
 | `sager_sky_source` | `rain_sensor`, `solar`, `condition`, `pressure` or `none` |
 | `sager_wind_forecast` | Expected wind, e.g. `SW-W 6 Bft` (Beaufort only where Sager or the current wind gives it) |
 | `models_used` | Models that make the barometric forecast of the selected model, e.g. `["zambretti", "negretti", "sager"]` |
+
+**All text forecasts on the weather entity** (one place for a dashboard card):
+
+| Attribute | Meaning |
+|-----------|---------|
+| `forecast_model` | Selected forecast model |
+| `forecast_text` | Text forecast of the selected model (Enhanced: the ensemble text without the humidity/fog/frost notes; Sager: the Enhanced text while Sager has no forecast) |
+| `forecast_enhanced` | Enhanced forecast text with its notes |
+| `forecast_zambretti`, `forecast_negretti_zambra` | `"text, code, letter"` of the two barometric models |
+| `forecast_sager` | Sager forecast (see above) |
+| `pressure_trend` | `"text, index"` of the 3-hour pressure tendency |
 
 > **Note:** Only one Local Weather Forecast instance can be configured.
 > Entities can be renamed in the UI; the integration follows the new entity IDs.

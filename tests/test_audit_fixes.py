@@ -107,6 +107,7 @@ async def test_zero_degrees_is_not_replaced_by_15(hass):
         "sensor.t": State("sensor.t", "0.0", {"unit_of_measurement": "°C"}),
     }
     hass.states.get = states.get
+    hass.data = {}
     sensor = LocalForecastMainSensor(hass, entry)
     sensor._feed_sager = AsyncMock()
     sensor._calculate_temp_short_forecast = AsyncMock(return_value=["unavailable", -1])
@@ -177,3 +178,90 @@ def test_forecast_without_wind_direction_equals_calm(hemisphere):
     calm = z.forecast_hour(pressure=1008.0, wind_direction=0, pressure_change=-1.0,
                            wind_speed=0.0, hemisphere=hemisphere)
     assert unknown == calm
+
+
+# ------------------------------------------- text forecasts in one place
+class TestTextForecasts:
+    Z = ["Fine, possible showers", 10, "K"]
+    N = ["Fine weather", 1, "B"]
+    SAGER = ["Unsettled, cooler", 5, "Y"]
+
+    def _attrs(self, model, sager=SAGER):
+        from custom_components.local_weather_forecast.weather import text_forecast_attributes
+        return text_forecast_attributes(
+            model, self.Z, self.N, "Partly cloudy, improving. High humidity",
+            "Partly cloudy, improving.", sager,
+        )
+
+    @pytest.mark.parametrize("model,text", [
+        ("zambretti", "Fine, possible showers"),
+        ("negretti", "Fine weather"),
+        ("enhanced", "Partly cloudy, improving."),
+        ("sager", "Unsettled, cooler"),
+    ])
+    def test_text_of_the_selected_model(self, model, text):
+        attrs = self._attrs(model)
+        assert attrs["forecast_model"] == model
+        assert attrs["forecast_text"] == text
+        assert attrs["forecast_enhanced"] == "Partly cloudy, improving. High humidity"
+
+    def test_sager_model_without_sager_falls_back_to_the_ensemble(self):
+        assert self._attrs("sager", sager=None)["forecast_text"] == "Partly cloudy, improving."
+
+
+class TestSagerDetailMirrorsWeather:
+    """The Sager detail sensor shows the weather entity's Sager forecast, so
+    the two never disagree (they were computed minutes apart before)."""
+
+    async def test_detail_sensor_copies_the_weather_entity(self):
+        from types import SimpleNamespace
+        from homeassistant.core import State
+        from custom_components.local_weather_forecast.sensor import LocalForecastSagerDetailSensor
+
+        weather = State("weather.local_weather_forecast_weather", "cloudy", {
+            "forecast_sager": ["Unsettled, cooler", 5, "Y"], "sager_status": "ok",
+            "sager_sky_source": "solar", "sager_wind_forecast": "N-NE 4 Bft",
+        })
+        s = LocalForecastSagerDetailSensor.__new__(LocalForecastSagerDetailSensor)
+        s.hass = SimpleNamespace(
+            data={}, states=SimpleNamespace(get=lambda eid: weather if eid.startswith("weather.") else None),
+            config=SimpleNamespace(latitude=48.7, language="en"),
+            config_entries=SimpleNamespace(async_entries=lambda domain: []),
+        )
+        s.config_entry = SimpleNamespace(entry_id="e", data={"wind_direction_sensor": "sensor.wd"}, options={})
+        s._state, s._attributes = None, {}
+        await s.async_update()
+        assert s.native_value == "Unsettled, cooler"
+        assert s.extra_state_attributes == {
+            "letter": "Y", "code": 5, "wind_forecast": "N-NE 4 Bft",
+            "status": "ok", "sky_source": "solar",
+        }
+
+
+# ------------------------------------------- steady wind for Zambretti/Negretti
+def _tracker_with(bearings, speeds, minutes_apart=5):
+    from custom_components.local_weather_forecast.sager import SagerTracker
+    tr = SagerTracker()
+    start = NOW - timedelta(minutes=minutes_apart * (len(bearings) - 1))
+    for i, (b, s) in enumerate(zip(bearings, speeds)):
+        tr.add(start + timedelta(minutes=minutes_apart * i), 1010.0, b, s)
+    return tr
+
+
+def test_mean_wind_smooths_a_wavering_vane():
+    tr = _tracker_with([55, 105] * 4, [1.1, 0.9] * 4)
+    bearing, speed = tr.mean_wind(NOW)
+    assert 70 <= bearing <= 90
+    assert speed == pytest.approx(1.0, abs=0.05)
+
+
+def test_mean_wind_without_samples_is_unknown():
+    from custom_components.local_weather_forecast.sager import SagerTracker
+    assert SagerTracker().mean_wind(NOW) == (None, None)
+
+
+def test_mean_wind_ignores_readings_older_than_30_minutes():
+    tr = _tracker_with([270] * 6 + [90] * 7, [5.0] * 6 + [2.0] * 7)
+    bearing, speed = tr.mean_wind(NOW)
+    assert bearing == pytest.approx(90.0)
+    assert speed == pytest.approx(2.0)

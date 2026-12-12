@@ -200,6 +200,40 @@ def _sensor_cloud_coverage(state) -> float | None:
     return value
 
 
+def text_forecast_attributes(
+    model: str,
+    zambretti: list | None,
+    negretti: list | None,
+    enhanced_text: str | None,
+    enhanced_base: str | None,
+    sager: list | None,
+) -> dict[str, Any]:
+    """The text forecast this entity uses, with the Enhanced text.
+
+    ``forecast_text`` is the forecast of the selected model: Zambretti or
+    Negretti-Zambra text, the Enhanced ensemble text (without the humidity/
+    fog/frost notes), or the Sager text (the ensemble while Sager does not
+    run). The other models' texts are in forecast_zambretti,
+    forecast_negretti_zambra and forecast_sager.
+    """
+    def _text(value: list | None) -> str | None:
+        return value[0] if isinstance(value, (list, tuple)) and value else None
+
+    if model == FORECAST_MODEL_ZAMBRETTI:
+        text = _text(zambretti)
+    elif model == FORECAST_MODEL_NEGRETTI:
+        text = _text(negretti)
+    elif model == FORECAST_MODEL_SAGER:
+        text = _text(sager) or enhanced_base
+    else:
+        text = enhanced_base
+    return {
+        "forecast_model": model,
+        "forecast_text": text,
+        "forecast_enhanced": enhanced_text,
+    }
+
+
 class LocalWeatherForecastWeather(WeatherEntity):
     """Representation of Local Weather Forecast weather entity."""
 
@@ -1820,7 +1854,8 @@ class LocalWeatherForecastWeather(WeatherEntity):
 
         # Add enhanced forecast details from Enhanced sensor
         enhanced_sensor = self.hass.states.get(resolve_entity_id(self.hass, "sensor.local_forecast_enhanced"))
-        if enhanced_sensor and enhanced_sensor.state not in ("unknown", "unavailable"):
+        enhanced_ok = enhanced_sensor is not None and enhanced_sensor.state not in ("unknown", "unavailable")
+        if enhanced_ok:
             enhanced_attrs = enhanced_sensor.attributes or {}
 
             # Add confidence and adjustments
@@ -1884,7 +1919,18 @@ class LocalWeatherForecastWeather(WeatherEntity):
             attrs["station_mean_max_14d"], attrs["station_mean_min_14d"] = self._station_climate
 
         # Sager Weathercaster (status also when it does not vote)
-        attrs.update(self._sager_state_attributes(self._forecast_model()))
+        sager_attrs = self._sager_state_attributes(self._forecast_model())
+        attrs.update(sager_attrs)
+        # All text forecasts in one place: the one this entity uses + Enhanced
+        main_attrs = main_sensor.attributes if main_sensor is not None else {}
+        attrs.update(text_forecast_attributes(
+            self._forecast_model(),
+            main_attrs.get("forecast_zambretti"),
+            main_attrs.get("forecast_neg_zam"),
+            enhanced_sensor.state if enhanced_ok else None,
+            (enhanced_sensor.attributes or {}).get("base_forecast") if enhanced_ok else None,
+            sager_attrs.get("forecast_sager"),
+        ))
         # Analog forecast from the station log
         attrs.update(self._analog_attributes())
         # Rain probability MOS
@@ -2016,8 +2062,13 @@ class LocalWeatherForecastWeather(WeatherEntity):
             _LOGGER.debug("Missing pressure or temperature for advanced forecast")
             return None
 
-        wind_dir = self.wind_bearing or 0
-        wind_speed = self.native_wind_speed or 0.0
+        # 30-minute mean wind (as the main sensor), else the current reading
+        mean_dir, mean_speed = get_sager_tracker(self.hass, self._entry.entry_id).mean_wind(
+            dt_util.utcnow()
+        )
+        bearing = mean_dir if mean_dir is not None else self.wind_bearing
+        wind_dir = bearing or 0
+        wind_speed = mean_speed if mean_speed is not None else (self.native_wind_speed or 0.0)
 
         pressure_change_3h = self._read_float_state(
             resolve_entity_id(self.hass, "sensor.local_forecast_pressurechange"), 0.0
@@ -2070,7 +2121,7 @@ class LocalWeatherForecastWeather(WeatherEntity):
             temp_model,
             zambretti,
             # None = no direction measured: no wind correction
-            wind_direction=int(wind_dir) if self.wind_bearing is not None else None,
+            wind_direction=int(round(wind_dir)) % 360 if bearing is not None else None,
             wind_speed=float(wind_speed),
             latitude=latitude,
             elevation=elevation,
