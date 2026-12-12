@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+import homeassistant.util.dt as dt_util
 
 from custom_components.local_weather_forecast.sensor import (
     LocalForecastPressureChangeSensor,
@@ -265,3 +266,174 @@ def test_mean_wind_ignores_readings_older_than_30_minutes():
     bearing, speed = tr.mean_wind(NOW)
     assert bearing == pytest.approx(90.0)
     assert speed == pytest.approx(2.0)
+
+
+# ------------------------------------------- one hourly forecast for all entities
+def _snapshot_hours(start, probs, temps):
+    return [
+        {"datetime": (start + timedelta(hours=i)).isoformat(), "precipitation_probability": p, "temperature": t}
+        for i, (p, t) in enumerate(zip(probs, temps))
+    ]
+
+
+class TestForecastCache:
+    def _store(self, hass, now, probs, temps):
+        from custom_components.local_weather_forecast.forecast_cache import store_hourly
+        hour0 = now.replace(minute=0, second=0, microsecond=0)
+        store_hourly(hass, "e", _snapshot_hours(hour0, probs, temps), now)
+
+    def test_rain_summary_of_the_hourly_forecast(self):
+        from types import SimpleNamespace
+        from custom_components.local_weather_forecast.forecast_cache import latest_hourly, rain_summary
+        hass = SimpleNamespace(data={})
+        now = NOW.replace(minute=20)
+        self._store(hass, now, [10, 20, 30, 40, 50, 60, 70] + [5] * 20, [0.0] * 27)
+        snap = latest_hourly(hass, "e", now)
+        assert rain_summary(snap, now) == {"now": 10, "max_6h": 60, "max_24h": 70}
+
+    def test_stale_or_missing_snapshot_is_not_used(self):
+        from types import SimpleNamespace
+        from custom_components.local_weather_forecast.forecast_cache import latest_hourly
+        hass = SimpleNamespace(data={})
+        assert latest_hourly(hass, "e", NOW) is None
+        self._store(hass, NOW, [10] * 5, [0.0] * 5)
+        assert latest_hourly(hass, "e", NOW + timedelta(minutes=45)) is None
+
+    def test_temperature_between_hours_is_interpolated(self):
+        from types import SimpleNamespace
+        from custom_components.local_weather_forecast.forecast_cache import latest_hourly, temperature_at
+        hass = SimpleNamespace(data={})
+        now = NOW.replace(minute=0)
+        self._store(hass, now, [0] * 5, [0.0, 1.0, 2.0, 4.0, 4.0])
+        snap = latest_hourly(hass, "e", now)
+        assert temperature_at(snap, now + timedelta(hours=2, minutes=30)) == pytest.approx(3.0)
+        assert temperature_at(snap, now + timedelta(hours=30)) is None
+
+
+def test_hourly_forecast_rains_now_when_the_rain_sensor_does(hass):
+    from custom_components.local_weather_forecast.forecast_calculator import (
+        HourlyForecastGenerator, PressureModel, TemperatureModel, ZambrettiForecaster,
+    )
+    from custom_components.local_weather_forecast.const import FORECAST_MODEL_ZAMBRETTI
+
+    def gen(rain):
+        return HourlyForecastGenerator(
+            hass=hass, pressure_model=PressureModel(1035.0, 0.3),
+            temperature_model=TemperatureModel(5.0, 0.0),
+            zambretti=ZambrettiForecaster(hass=hass, latitude=48.7),
+            wind_direction=None, wind_speed=0.0, latitude=48.7, elevation=314.0,
+            current_rain_rate=rain, forecast_model=FORECAST_MODEL_ZAMBRETTI,
+        ).generate(hours_count=3, interval_hours=1)
+
+    dry, wet = gen(0.0), gen(1.2)
+    assert dry[0]["precipitation_probability"] < 95
+    assert wet[0]["precipitation_probability"] >= 95
+    assert [f["precipitation_probability"] for f in wet[1:]] == [f["precipitation_probability"] for f in dry[1:]]
+
+
+def test_kilolux_solar_sensor_is_converted():
+    from custom_components.local_weather_forecast.unit_conversion import UnitConverter
+    assert UnitConverter.convert_solar_radiation(50.0, "klx") == pytest.approx(50_000 * 0.0079)
+    assert UnitConverter.convert_solar_radiation(50_000.0, "lx") == pytest.approx(50_000 * 0.0079)
+
+
+class TestRainProbabilitySensor:
+    def _sensor(self, model="enhanced", snapshot=True, rain="0.0"):
+        from types import SimpleNamespace
+        from homeassistant.core import State
+        from custom_components.local_weather_forecast.sensor import LocalForecastRainProbabilitySensor
+        from custom_components.local_weather_forecast.forecast_cache import store_hourly
+
+        now = dt_util.utcnow()
+        states = {
+            "sensor.local_forecast_zambretti_detail": State("sensor.local_forecast_zambretti_detail", "x", {"rain_prob": [15, 50]}),
+            "sensor.local_forecast_neg_zam_detail": State("sensor.local_forecast_neg_zam_detail", "x", {"rain_prob": [10, 20]}),
+            "sensor.rain": State("sensor.rain", rain, {"unit_of_measurement": "mm/h"}),
+        }
+        s = LocalForecastRainProbabilitySensor.__new__(LocalForecastRainProbabilitySensor)
+        s.hass = SimpleNamespace(data={}, states=SimpleNamespace(get=states.get),
+                                 config=SimpleNamespace(latitude=48.7, language="en"),
+                                 config_entries=SimpleNamespace(async_entries=lambda domain: []))
+        s.config_entry = SimpleNamespace(entry_id="e", data={"rain_rate_sensor": "sensor.rain"},
+                                         options={"forecast_model": model})
+        s._state, s._attributes = None, {}
+        if snapshot:
+            hour0 = now.replace(minute=0, second=0, microsecond=0)
+            store_hourly(s.hass, "e", _snapshot_hours(hour0, [12, 30, 44] + [8] * 21, [0.0] * 24), now)
+        return s
+
+    async def test_state_is_the_weather_entity_hourly_probability(self):
+        s = self._sensor()
+        await s.async_update()
+        assert s.native_value == 12
+        a = s.extra_state_attributes
+        assert (a["max_6h"], a["max_24h"], a["source"]) == (44, 44, "hourly_forecast")
+        assert (a["zambretti_probability"], a["negretti_probability"]) == (32, 15)
+
+    async def test_without_hourly_forecast_the_barometric_models_are_used(self):
+        s = self._sensor(snapshot=False)
+        await s.async_update()
+        assert s.native_value == round((32.5 + 15) / 2)
+        assert s.extra_state_attributes["source"] == "barometric"
+
+    async def test_sager_model_shows_its_weights(self):
+        s = self._sensor(model="sager", snapshot=False)
+        await s.async_update()
+        assert s.extra_state_attributes["zambretti_weight"] == 0.5
+
+    async def test_rain_now_gives_95(self):
+        s = self._sensor(rain="0.8")
+        await s.async_update()
+        assert s.native_value == 95
+
+
+async def test_short_term_temperature_is_the_hourly_forecast(hass):
+    """forecast_temp_short = the weather entity's hourly temperature at the
+    Zambretti first time (same correction and continuity as the forecast)."""
+    from homeassistant.core import State
+    from custom_components.local_weather_forecast.sensor import LocalForecastMainSensor
+    from custom_components.local_weather_forecast.forecast_cache import store_hourly
+
+    entry = Mock()
+    entry.data = {"pressure_sensor": "sensor.p", "temperature_sensor": "sensor.t", "elevation": 314.0}
+    entry.options = {}
+    entry.entry_id = "e1"
+    states = {
+        "sensor.local_forecast_temperaturechange": State("sensor.local_forecast_temperaturechange", "0.5", {}),
+        "sensor.local_forecast_zambretti_detail": State(
+            "sensor.local_forecast_zambretti_detail", "x",
+            {"forecast_number": 4, "first_time": ["11:00", 150.0], "second_time": ["17:00", 510.0]},
+        ),
+    }
+    hass.states.get = states.get
+    hass.data = {}
+    now = dt_util.utcnow()
+    hour0 = now.replace(minute=0, second=0, microsecond=0)
+    temps = [float(i) for i in range(24)]
+    store_hourly(hass, "e1", _snapshot_hours(hour0, [0] * 24, temps), now)
+    sensor = LocalForecastMainSensor(hass, entry)
+    result = await sensor._calculate_temp_short_forecast(-2.0)
+    expected = ((now + timedelta(minutes=150)) - hour0).total_seconds() / 3600
+    assert result[1] == 0
+    assert result[0] == pytest.approx(round(expected, 1), abs=0.1)
+
+
+def test_weather_entity_shares_its_hourly_forecast():
+    from types import SimpleNamespace
+    from unittest.mock import patch
+    from custom_components.local_weather_forecast.weather import LocalWeatherForecastWeather
+    from custom_components.local_weather_forecast.forecast_cache import latest_hourly
+
+    now = dt_util.utcnow()
+    hour0 = now.replace(minute=0, second=0, microsecond=0)
+    forecasts = _snapshot_hours(hour0, [20] * 25, [1.0] * 25)
+    gen = SimpleNamespace(generate=lambda hours_count, interval_hours: [dict(f) for f in forecasts])
+    w = LocalWeatherForecastWeather.__new__(LocalWeatherForecastWeather)
+    w.hass = SimpleNamespace(data={})
+    w._entry = SimpleNamespace(entry_id="e", data={}, options={})
+    with patch.object(LocalWeatherForecastWeather, "_create_hourly_generator", return_value=gen), \
+         patch("custom_components.local_weather_forecast.weather.async_dispatcher_send") as send:
+        w._generate_hourly_with_generator(24)
+    snap = latest_hourly(w.hass, "e", dt_util.utcnow())
+    assert snap is not None and len(snap.hours) == 24
+    send.assert_called_once()

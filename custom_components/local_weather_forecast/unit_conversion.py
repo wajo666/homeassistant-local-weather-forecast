@@ -167,7 +167,7 @@ class UnitConverter:
 
         Args:
             value: Solar radiation value
-            from_unit: Source unit (W/m², lx, lux)
+            from_unit: Source unit (W/m², lx, lux, klx)
 
         Returns:
             Solar radiation in W/m²
@@ -176,11 +176,12 @@ class UnitConverter:
             return value
 
         result = value
-        if from_unit in ("lx", "lux"):
+        if from_unit in ("lx", "lux", "klx"):
             # Convert lux to W/m²
             # For direct sunlight: 1 lux ≈ 0.0079 W/m²
             # This is an approximation as the exact conversion depends on light spectrum
-            result = value * 0.0079
+            lux = value * 1000.0 if from_unit == "klx" else value
+            result = lux * 0.0079
         else:
             _LOGGER.debug(f"Unknown solar radiation unit: {from_unit}, assuming W/m²")
             return value

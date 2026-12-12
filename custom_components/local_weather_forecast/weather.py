@@ -48,6 +48,7 @@ from homeassistant.const import (
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.entity import DeviceInfo
+from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.start import async_at_started
 from homeassistant.helpers.event import (
     async_call_later,
@@ -143,6 +144,7 @@ from .forecast_calculator import (
 from .language import get_language_index, get_wind_type, get_visibility_estimate
 from .unit_conversion import UnitConverter
 from .entity_ids import resolve_entity_id
+from .forecast_cache import hourly_signal, store_hourly
 from .sager import (
     entry_sager_forecast,
     get_sager_tracker,
@@ -387,9 +389,16 @@ class LocalWeatherForecastWeather(WeatherEntity):
         )
 
         # Forecasts also change with time (diurnal cycle, day/night icons),
-        # so push them periodically even when no sensor changed.
+        # so push them periodically even when no sensor changed. The hourly
+        # forecast is made also without subscribers: the sensors show it.
         async def _periodic_push(_now) -> None:
+            self._generate_hourly_with_generator(24)
             await self.async_update_listeners(None)
+
+        async def _hourly_at_started(_hass) -> None:
+            self._generate_hourly_with_generator(24)
+
+        self.async_on_remove(async_at_started(self.hass, _hourly_at_started))
 
         self.async_on_remove(
             async_track_time_interval(
@@ -2184,7 +2193,16 @@ class LocalWeatherForecastWeather(WeatherEntity):
             forecasts = hourly_gen.generate(hours_count=hours, interval_hours=1)
             # The barometric models include hour `hours`, Enhanced stops one
             # hour earlier: show the same hours for every model
-            return (forecasts[:hours] if forecasts else forecasts), hourly_gen
+            forecasts = forecasts[:hours] if forecasts else forecasts
+            entry = getattr(self, "_entry", None)
+            if forecasts and hours >= 24 and entry is not None:
+                # Shared with the rain probability and main sensors
+                try:
+                    store_hourly(self.hass, entry.entry_id, forecasts, dt_util.utcnow())
+                    async_dispatcher_send(self.hass, hourly_signal(entry.entry_id))
+                except Exception as err:  # noqa: BLE001 - sharing must not stop the forecast
+                    _LOGGER.debug("Hourly forecast not shared with the sensors: %s", err)
+            return forecasts, hourly_gen
         except Exception as e:  # noqa: BLE001
             _LOGGER.error("Error generating advanced hourly forecast: %s", e, exc_info=True)
             return None, None

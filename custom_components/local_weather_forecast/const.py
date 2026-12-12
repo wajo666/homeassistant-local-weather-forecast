@@ -102,6 +102,11 @@ TEMPERATURE_MIN_RECORDS: Final = 12  # Minimum records to keep (even if older th
 PRESSURE_TREND_RISING: Final = 1.6
 PRESSURE_TREND_FALLING: Final = -1.6
 
+# Precipitation measured now: more than this (mm/h or mm) is "raining", and
+# the probability for the current hour is then at least RAINING_PROBABILITY
+RAINING_THRESHOLD: Final = 0.01
+RAINING_PROBABILITY: Final = 95
+
 # Pressure QC thresholds (AWS quality control)
 PRESSURE_QC_MIN: Final = 870.0  # hPa - Lowest recorded sea-level pressure (Typhoon Tip, 1979)
 PRESSURE_QC_MAX: Final = 1084.0  # hPa - Highest recorded sea-level pressure (Agata, Siberia, 1968)

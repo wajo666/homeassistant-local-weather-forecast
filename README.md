@@ -57,7 +57,7 @@ Get 3-day weather forecasts using only your local sensors. No cloud services, no
 | **Temperature** | °C, °F, K | 20°C, 68°F |
 | **Wind Speed** | m/s, km/h, mph, knots | 10 m/s, 36 km/h |
 | **Rain Rate** | mm/h, in/h, mm, in | 2.5 mm/h, 0.1 in/h, 0.303 mm |
-| **Solar Radiation** | W/m², lux | 850 W/m², 50000 lux |
+| **Solar Radiation** | W/m², lx, klx | 850 W/m², 50000 lx |
 
 💡 **Don't worry about units!** The integration automatically converts everything (including lux → W/m², in/h → mm/h).
 
@@ -370,7 +370,8 @@ comes only from the convective risk check.
 "Settled fine" to 95 % for "Stormy, much rain"), not tuned to a station. The
 first hours start from the weather observed now (sunny 5 %, partly cloudy 15 %,
 cloudy 30 %, raining 90 %), follow the pressure tendency and pass into the
-barometric value by hour 6. The daily value is the highest hourly value of the
+barometric value by hour 6. While the rain sensor measures precipitation, the
+current hour is at least 95 %. The daily value is the highest hourly value of the
 daytime hours (07–19 h), pulled towards the climate for days 2–3. With a rain
 sensor the probabilities are calibrated by your station's own record (see
 Forecast Verification).
@@ -576,7 +577,7 @@ Go to **Settings** → **Integrations** → **Local Weather Forecast** → **Con
 |--------|-------------|
 | `sensor.local_forecast` | Base forecast text with all attributes |
 | `sensor.local_forecast_enhanced` | Enhanced forecast with fog/snow/frost/storm detection |
-| `sensor.local_forecast_rain_probability` | Precipitation probability (0-100%) with dynamic icon (rain/snow) |
+| `sensor.local_forecast_rain_probability` | Precipitation probability (0-100%) of the current hour from the weather entity's hourly forecast, so sensor and weather card agree; attributes `max_6h`, `max_24h`, `source` (`hourly_forecast`, or `barometric` = Zambretti/Negretti 6/12-hour value until the weather entity has made its forecast), `zambretti_probability`, `negretti_probability`. Dynamic icon (rain/snow) |
 | `weather.local_weather_forecast_weather` | Weather entity (for weather cards); forecasts update live in cards |
 
 ### Supporting Sensors

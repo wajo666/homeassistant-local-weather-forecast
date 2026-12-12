@@ -26,6 +26,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Double full stop** in the Enhanced forecast text ("improving.. High humidity")
 - **Zambretti / Negretti text flipping in light wind** — the wind correction used the instantaneous direction and speed; a vane wavering between NE and E at 1 m/s switched Negretti-Zambra between forecast B (fine) and K (showers). The correction now uses the 30-minute mean wind (vector mean direction)
 - **Sager detail sensor and weather entity disagreed** for minutes — both computed Sager separately, at different times. The detail sensor now shows the weather entity's result
+- **Rain probability sensor differed from the weather card** — it averaged the raw Zambretti/Negretti 6- and 12-hour values, without the station calibration, analog and Sager that the forecast uses. It now shows the current hour of the weather entity's hourly forecast (attributes `max_6h`, `max_24h`, `source`); the raw values stay as attributes
+- **Short-term temperature (`forecast_temp_short`)** was computed separately, without the learned correction; it is now the hourly forecast's temperature at that time
+- **Rain now was ignored by the hourly forecast** — the measured precipitation did not reach the forecast; while it rains, the current hour is at least 95 %
+- **Sager model**: the rain probability sensor showed no Zambretti/Negretti weights although it used both
+- **klx** solar sensors were read as W/m²
 
 All temperature changes were checked against one year of hourly station history (forecast vs. measured, all models) and a world-wide set of locations (both hemispheres, polar day and night).
 

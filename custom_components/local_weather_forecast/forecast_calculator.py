@@ -19,6 +19,8 @@ from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 
 from .const import (
+    RAINING_PROBABILITY,
+    RAINING_THRESHOLD,
     FORECAST_MODEL_ZAMBRETTI,
     FORECAST_MODEL_NEGRETTI,
     FORECAST_MODEL_ENHANCED,
@@ -563,7 +565,22 @@ class HourlyForecastGenerator:
         self.analog_pairs = []
         if forecasts and getattr(self, "analog", None) is not None:
             self._apply_analog(forecasts)
+        if forecasts and (getattr(self, "current_rain_rate", 0.0) or 0.0) > RAINING_THRESHOLD:
+            self._apply_rain_now(forecasts)
         return forecasts
+
+    @staticmethod
+    def _apply_rain_now(forecasts: list) -> None:
+        """It rains now: the current hour's precipitation probability is at least 95 %."""
+        hour0 = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+        for f in forecasts:
+            try:
+                target = datetime.fromisoformat(f["datetime"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if target <= hour0:
+                prob = f.get("precipitation_probability")
+                f["precipitation_probability"] = max(int(prob or 0), RAINING_PROBABILITY)
 
     def _apply_analog(self, forecasts: list) -> None:
         """Blend the analog forecast into the next 24 h by its proven weights.

@@ -18,6 +18,7 @@ from homeassistant.const import (
 )
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.event import (
     async_call_later,
     async_track_state_change_event,
@@ -55,6 +56,8 @@ from .const import (
     PRESSURE_QC_MIN,
     PRESSURE_SPIKE_LIMIT,
     PRESSURE_TREND_FALLING,
+    RAINING_PROBABILITY,
+    RAINING_THRESHOLD,
     PRESSURE_TREND_RISING,
     SENSOR_QC_LIMITS,
     TEMPERATURE_QC_MIN,
@@ -93,6 +96,7 @@ from .language import (
     get_frost_risk_text,
     get_convective_risk_text,
 )
+from .forecast_cache import hourly_signal, latest_hourly, rain_summary, temperature_at
 from .sager import (
     ensemble_sager_vote,
     entry_sager_forecast,
@@ -835,6 +839,25 @@ class LocalForecastMainSensor(LocalWeatherForecastEntity):
 
         attrs = zambretti_detail.attributes
         _LOGGER.debug(f"Zambretti detail attributes: {attrs}")
+
+        # The weather entity's hourly forecast at the Zambretti time: the same
+        # temperature as the forecast card (learned correction, continuity)
+        now = dt_util.utcnow()
+        snapshot = latest_hourly(self.hass, self.config_entry.entry_id, now)
+        if snapshot is not None:
+            for interval, key in enumerate(("first_time", "second_time")):
+                when = attrs.get(key)
+                if not isinstance(when, (list, tuple)) or len(when) < 2:
+                    continue
+                try:
+                    minutes = float(when[1])
+                except (TypeError, ValueError):
+                    continue
+                if minutes <= 0:
+                    continue
+                forecast_temp = temperature_at(snapshot, now + timedelta(minutes=minutes))
+                if forecast_temp is not None:
+                    return [round(forecast_temp, 1), interval]
 
         # Get optional sensors for enhanced temperature modeling
         config = self.config_entry
@@ -2716,9 +2739,20 @@ class LocalForecastRainProbabilitySensor(LocalWeatherForecastEntity):
         if rain_sensor:
             sensors_to_track.append(rain_sensor)
 
+
         self.async_on_remove(
             async_track_state_change_event(
                 self.hass, sensors_to_track, self._handle_sensor_update
+            )
+        )
+
+        # The weather entity made a new hourly forecast (this sensor shows it)
+        async def _hourly_update() -> None:
+            await self._throttled_update(self.async_update)
+
+        self.async_on_remove(
+            async_dispatcher_connect(
+                self.hass, hourly_signal(self.config_entry.entry_id), _hourly_update
             )
         )
 
@@ -2845,6 +2879,20 @@ class LocalForecastRainProbabilitySensor(LocalWeatherForecastEntity):
             f"final={probability:.0f}%"
         )
         
+        # The weather entity's hourly forecast (calibrated against the rain
+        # sensor, analog and Sager included) when it is available; the
+        # barometric models' value otherwise (startup, weather entity missing)
+        barometric_probability = probability
+        source = "barometric"
+        max_6h = max_24h = None
+        now = dt_util.utcnow()
+        snapshot = latest_hourly(self.hass, self.config_entry.entry_id, now)
+        summary = rain_summary(snapshot, now) if snapshot is not None else None
+        if summary is not None:
+            probability = summary["now"]
+            max_6h, max_24h = summary["max_6h"], summary["max_24h"]
+            source = "hourly_forecast"
+
         # Determine confidence based on model consensus (only meaningful when
         # both models are combined; a single selected model has no disagreement)
         if forecast_model in (FORECAST_MODEL_ZAMBRETTI, FORECAST_MODEL_NEGRETTI):
@@ -2879,12 +2927,14 @@ class LocalForecastRainProbabilitySensor(LocalWeatherForecastEntity):
             _LOGGER.debug("RainProb: No rain rate sensor configured!")
 
         # If currently raining, override probability to HIGH
-        if current_rain > 0.01:  # More than 0.01 mm = active precipitation (works for both mm and mm/h sensors)
+        if current_rain > RAINING_THRESHOLD:  # active precipitation (works for both mm and mm/h sensors)
             _LOGGER.debug(
                 f"RainProb: Active precipitation detected ({current_rain:.3f} mm/h), "
-                f"overriding probability from {probability}% to 95%"
+                f"probability at least {RAINING_PROBABILITY}% (was {probability}%)"
             )
-            probability = 95
+            probability = max(probability, RAINING_PROBABILITY)
+            if max_6h is not None:
+                max_6h, max_24h = max(max_6h, probability), max(max_24h, probability)
             confidence = "very_high"
 
         # Dynamic icon based on temperature and probability
@@ -2928,9 +2978,15 @@ class LocalForecastRainProbabilitySensor(LocalWeatherForecastEntity):
             "temperature": temperature,
             "precipitation_type": precipitation_type,
             "current_rain_rate": current_rain,
-            # Model weights (for Enhanced model only)
-            "zambretti_weight": round(zambretti_weight, 2) if forecast_model == FORECAST_MODEL_ENHANCED else None,
-            "negretti_weight": round(negretti_weight, 2) if forecast_model == FORECAST_MODEL_ENHANCED else None,
+            # hourly_forecast: the weather entity's hourly forecast (this hour);
+            # barometric: the Zambretti/Negretti 6/12-hour values below
+            "source": source,
+            "max_6h": max_6h,
+            "max_24h": max_24h,
+            "barometric_probability": round(barometric_probability),
+            # Model weights (models that combine both barometric forecasts)
+            "zambretti_weight": round(zambretti_weight, 2) if forecast_model not in (FORECAST_MODEL_ZAMBRETTI, FORECAST_MODEL_NEGRETTI) else None,
+            "negretti_weight": round(negretti_weight, 2) if forecast_model not in (FORECAST_MODEL_ZAMBRETTI, FORECAST_MODEL_NEGRETTI) else None,
             # Individual model probabilities - always visible
             "zambretti_probability": round(zambretti_prob),
             "negretti_probability": round(negretti_prob),
