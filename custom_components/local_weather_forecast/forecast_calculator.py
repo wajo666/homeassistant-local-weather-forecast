@@ -526,6 +526,12 @@ class HourlyForecastGenerator:
         # (target, lead, model temp, analog temp, model rain %, analog rain %)
         # of the last generate(), for verification of the analog
         self.analog_pairs: list[tuple] = []
+        # Diurnal persistence (lead -> °C, diurnal_persistence.py) and its
+        # weight; 0 until it proved smaller errors than the forecast
+        self.persistence: dict[int, float] | None = None
+        self.persistence_weight: float = 0.0
+        # (target, lead, forecast temp, persistence temp) of the last generate()
+        self.persistence_pairs: list[tuple] = []
 
     @property
     def current_dewpoint(self) -> float | None:
@@ -564,6 +570,9 @@ class HourlyForecastGenerator:
         self.analog_pairs = []
         if forecasts and getattr(self, "analog", None) is not None:
             self._apply_analog(forecasts)
+        self.persistence_pairs = []
+        if forecasts and getattr(self, "persistence", None):
+            self._apply_persistence(forecasts)
         if forecasts and (getattr(self, "current_rain_rate", 0.0) or 0.0) > RAINING_THRESHOLD:
             self._apply_rain_now(forecasts)
         return forecasts
@@ -616,6 +625,31 @@ class HourlyForecastGenerator:
             if w_rain and model_p is not None and analog_p is not None:
                 f.setdefault("raw_precipitation_probability", model_p)
                 f["precipitation_probability"] = int(round((1 - w_rain) * model_p + w_rain * analog_p))
+
+    def _apply_persistence(self, forecasts: list) -> None:
+        """Blend the diurnal persistence into the temperature by its proven weight.
+
+        T = (1-w)·T_forecast + w·T_persistence. Every pair is kept in
+        persistence_pairs, also with weight 0, so it is verified before use.
+        """
+        self.persistence_pairs = []
+        weight = getattr(self, "persistence_weight", 0.0) or 0.0
+        hour0 = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+        for f in forecasts:
+            try:
+                target = datetime.fromisoformat(f["datetime"])
+                lead = round((target - hour0).total_seconds() / 3600)
+            except (KeyError, TypeError, ValueError):
+                continue
+            ref = self.persistence.get(lead)
+            model_t = f.get("temperature")
+            if ref is None or model_t is None:
+                continue
+            self.persistence_pairs.append((target.isoformat(), lead, model_t, round(ref, 2)))
+            if weight:
+                blended = round((1 - weight) * model_t + weight * ref, 1)
+                f.setdefault("raw_temperature", model_t)
+                _shift_temperature(f, blended - model_t)
 
     def _apply_corrections(self, forecasts: list, correction, rain_correction) -> None:
         """Learned temperature correction and calibrated rain chance."""

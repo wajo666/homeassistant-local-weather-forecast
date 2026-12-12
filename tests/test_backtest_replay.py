@@ -9,8 +9,11 @@ compared with what it measured later::
         pytest tests/test_backtest_replay.py -s
 
 The report (also written as JSON to LWF_BACKTEST_OUT if set) lists the mean
-absolute error of the hourly temperature by lead time and season, of the daily
-high/low by lead day, and how often the hourly curve jumps. Run it before and
+absolute error of the hourly temperature by lead time and season (next to the
+error of simply repeating the same hour of yesterday), of the daily high/low by
+lead day, and how often the hourly curve jumps. As in Home Assistant, the
+forecast learns while it runs (hourly correction, analog forecast, diurnal
+persistence, daily high/low); LWF_BACKTEST_LEARN=0 replays the formulas alone. Run it before and
 after a change: a change is an improvement only if no season gets worse.
 """
 from __future__ import annotations
@@ -45,13 +48,16 @@ def test_backtest_replay(hass):
     from custom_components.local_weather_forecast import sager as sg
     from custom_components.local_weather_forecast import solar
     from custom_components.local_weather_forecast.daily_forecast import DailyForecastGenerator
+    from custom_components.local_weather_forecast.diurnal_persistence import diurnal_persistence
     from custom_components.local_weather_forecast.forecast_calculator import (
         HourlyForecastGenerator,
         PressureModel,
         TemperatureModel,
         ZambrettiForecaster,
     )
-    from custom_components.local_weather_forecast.verification import DailyExtremesLearner
+    from custom_components.local_weather_forecast.analog import find_analogs
+    from custom_components.local_weather_forecast.station_log import HourRecord
+    from custom_components.local_weather_forecast.verification import DailyExtremesLearner, ForecastVerifier
 
     with gzip.open(DATA, "rt", encoding="utf-8") as f:
         data = json.load(f)
@@ -91,6 +97,29 @@ def test_backtest_replay(hass):
     assert len(hours) > 30 * 24, "at least 30 days of history are needed"
     start, end = hours[0] + 15 * 86400, hours[-1] - 3 * 86400
     learner = DailyExtremesLearner({})
+    # The learning of the live integration: hourly correction and analog forecast
+    learn = os.environ.get("LWF_BACKTEST_LEARN", "1") != "0"
+    verifier = ForecastVerifier.__new__(ForecastVerifier)
+    verifier._data = {"models": {}}
+    verifier._save = lambda: None
+    log: list = []
+    log_index: dict = {}
+    logged_until = None
+
+    def hour_record(ts):
+        p_ = val("p", ts)
+        if p_ is None:
+            return None
+        p3_ = val("p", ts - 3 * 3600)
+        temp_, rr_ = val("t", ts), val("rr", ts, 3)
+        ws_ = val("ws", ts)
+        rain = None
+        if rr_ is not None and temp_ is not None and temp_ > 2:
+            rain = 1.0 if rr_ > 0 else 0.0
+        return HourRecord(
+            t=datetime.fromtimestamp(ts, timezone.utc).isoformat(), p=p_,
+            dp3=None if p3_ is None else p_ - p3_, temp=temp_, rh=val("rh", ts),
+            wd=val("wd", ts), ws=None if ws_ is None else ws_ / 3.6, rain_mm=rain)
     hourly_err, daily_rows, steps = [], [], []
 
     for T in range(int(start) - int(start) % 3600, int(end), step * 3600):
@@ -125,6 +154,23 @@ def test_backtest_replay(hass):
         condition = ("snowy" if t < 0 else "rainy") if raining else (
             "cloudy" if p < 1013 else "partlycloudy" if p < 1020 else ("sunny" if up else "clear-night"))
 
+        analog = None
+        if learn:
+            for h in range(int(logged_until or T - 3600) + 3600, T + 1, 3600):
+                measured_h = at("t", h)
+                if measured_h is not None:
+                    verifier.verify(model, measured_h, now=datetime.fromtimestamp(h, timezone.utc))
+                    verifier.verify_analog(measured_h, datetime.fromtimestamp(h, timezone.utc), model=model)
+                    verifier.verify_persistence(measured_h, datetime.fromtimestamp(h, timezone.utc), model=model)
+                rec = hour_record(h)
+                if rec is not None:
+                    log.append(rec)
+                    log_index[rec.t] = rec
+            logged_until = T
+            now_rec = hour_record(T)
+            if now_rec is not None:
+                analog = find_analogs(log[-24 * 400:], now_rec)
+
         with freeze_time(now + timedelta(minutes=2)):
             gen = HourlyForecastGenerator(
                 hass, PressureModel(p, p - p3),
@@ -135,10 +181,23 @@ def test_backtest_replay(hass):
                 latitude=lat, elevation=elev, current_rain_rate=rr or 0.0, forecast_model=model,
                 current_condition=condition, longitude=lon)
             gen.sager_code = sager.code if sager is not None else None
+            if learn:
+                gen.temperature_correction = lambda lead, target: verifier.correction(model, lead, target)
+                if analog is not None:
+                    gen.analog = analog
+                    gen.analog_weights = (0.0, verifier.analog_weights(model)[1])
+                gen.persistence = diurnal_persistence(log_index.get, t, now, 72)
+                gen.persistence_weight = verifier.persistence_weight(model)
             midnight = datetime.combine(d0, datetime.min.time(), tz).timestamp()
             today = [r for k, r in s["t"].items() if midnight <= k and k + 3600 <= T and r[2] is not None]
             measured = (min([r[2] for r in today] + [t]), max([r[3] for r in today] + [t]))
             hourly = gen.generate(hours_count=72, interval_hours=1)
+            if learn:
+                verifier.record(model, hourly[:24], now=now)
+                if gen.analog_pairs:
+                    verifier.record_analog(gen.analog_pairs, now=now, model=model)
+                if gen.persistence_pairs:
+                    verifier.record_persistence(gen.persistence_pairs, now=now, model=model)
             gen.generate = lambda hours_count=72, interval_hours=1, _h=hourly: [dict(x) for x in _h]
             daily = DailyForecastGenerator(gen, climatology=climate, measured_today=measured).generate(3)
             for day in learner.pending_days(before=d0.isoformat()):
@@ -157,14 +216,22 @@ def test_backtest_replay(hass):
                 steps.append(f["temperature"] - hourly[i - 1]["temperature"])
             a = at("t", T + lead * 3600)
             if a is not None and 1 <= lead <= 24:
-                hourly_err.append((ft.astimezone(tz).month, lead, f["temperature"] - a))
+                # reference: the same hour yesterday (only what was measured before T)
+                y = at("t", T + lead * 3600 - 86400) if lead < 24 else None
+                hourly_err.append((ft.astimezone(tz).month, lead, f["temperature"] - a,
+                                   None if y is None else y - a))
         for f in daily or []:
             day = datetime.fromisoformat(f["datetime"]).astimezone(tz).date()
             lead = (day - d0).days
             if lead in (0, 1, 2) and actual[day][0] is not None:
                 daily_rows.append((day.month, lead, f["temperature"] - actual[day][0], f["templow"] - actual[day][1]))
 
-    report = {"model": model, "step_h": step}
+    report = {"model": model, "step_h": step, "learning": learn,
+              "analog weight": verifier.analog_weights(model)[1] if learn else None}
+    if learn:
+        report.update({f"analog {k}": v for k, v in verifier.analog_summary(model).items() if "rain" not in k})
+        report["persistence weight"] = verifier.persistence_weight(model)
+        report.update({f"persistence {k}": v for k, v in verifier.persistence_summary(model).items()})
     for name, months in {"all": set(range(1, 13)), **seasons}.items():
         e = [x for x in hourly_err if x[0] in months]
         report[f"hourly MAE {name}"] = _mean([abs(x[2]) for x in e])
@@ -175,8 +242,10 @@ def test_backtest_replay(hass):
             if r:
                 report[f"day {lead} high MAE {name}"] = _mean([abs(x[2]) for x in r])
                 report[f"day {lead} low MAE {name}"] = _mean([abs(x[3]) for x in r])
-    for lead in (1, 3, 6, 12, 24):
+    for lead in (1, 3, 6, 12, 23):
         report[f"hourly MAE lead {lead} h"] = _mean([abs(x[2]) for x in hourly_err if x[1] == lead])
+        report[f"  same hour yesterday, lead {lead} h"] = _mean(
+            [abs(x[3]) for x in hourly_err if x[1] == lead and x[3] is not None])
     report["hour-to-hour jumps > 2.5 °C"] = sum(1 for x in steps if abs(x) > 2.5)
     print()
     for key, value in report.items():

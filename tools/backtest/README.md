@@ -21,8 +21,12 @@ long-term statistics, at least 30 days, one year covers every season):
    ```
    `LWF_BACKTEST_MODEL` is `enhanced`, `zambretti`, `negretti` or `sager`;
    `LWF_BACKTEST_STEP` (hours between forecasts, default 3) trades speed for detail.
-3. Compare the reports: the hourly error by season and lead time, the error
-   of the daily high/low, and the number of hour-to-hour jumps. Keep a change
+   The forecast learns while it runs, as in Home Assistant (hourly correction,
+   analog forecast, diurnal persistence, daily high/low); `LWF_BACKTEST_LEARN=0` replays the
+   formulas alone.
+3. Compare the reports: the hourly error by season and lead time (next to
+   the error of repeating the same hour of yesterday), the error of the daily
+   high/low, and the number of hour-to-hour jumps. Keep a change
    only if no season and no model gets worse.
 
 The forecast at each step sees only what the station measured up to then.

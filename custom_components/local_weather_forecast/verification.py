@@ -84,6 +84,10 @@ ANALOG_WEIGHT = 0.5       # share of the analog when it has the smaller error
 ANALOG_MAX_N = 2000       # hours; older hours fade out (sums halved)
 ANALOG_MAX_LEAD = 24
 
+# Diurnal persistence (yesterday's curve + anomaly): verified like the analog,
+# then weighted by the errors, w = err_forecast / (err_forecast + err_persistence)
+PERSISTENCE_MAX_WEIGHT = 0.8
+
 # MOS for the precipitation probability (online logistic regression)
 MOS_MIN_SAMPLES = 200     # checked hours per lead bucket before MOS may be used
 MOS_STEP = 0.02           # SGD learning rate
@@ -445,19 +449,32 @@ class ForecastVerifier:
         # 24 h stepped the curve by the whole correction
         lead = min(lead, LEAD_BUCKETS[-1][1])
         hour = dt_util.as_local(target).hour
+        # Each hour of the day is learned on its own; the true error changes
+        # smoothly through the day, so neighbouring hours are averaged (1-2-1)
+        # and the noise of single hours does not step the curve
+        total = weight = 0.0
+        for offset, w in ((-1, 1.0), (0, 2.0), (1, 1.0)):
+            value = self._hour_correction(model, lead, (hour + offset) % 24)
+            if value is not None:
+                total += w * value
+                weight += w
+        return total / weight if weight else 0.0
+
+    def _hour_correction(self, model: str, lead: int, hour: int) -> float | None:
+        """Correction of one local hour, interpolated between the lead buckets."""
         mids = [(low + high) / 2.0 for low, high in LEAD_BUCKETS]
         values = [self._bucket_correction(model, f"{low}-{high}", hour) for low, high in LEAD_BUCKETS]
         if lead <= mids[0]:
-            return values[0] or 0.0
+            return values[0]
         for i in range(1, len(mids)):
             if lead <= mids[i]:
                 low, high = values[i - 1], values[i]
                 if low is None or high is None:
                     # A bucket not learned yet does not pull the other to 0
-                    return (high if low is None else low) or 0.0
+                    return high if low is None else low
                 w = (lead - mids[i - 1]) / (mids[i] - mids[i - 1])
                 return (1.0 - w) * low + w * high
-        return values[-1] or 0.0
+        return values[-1]
 
     def _bucket_correction(self, model: str, bucket: str, local_hour: int) -> float | None:
         """Shrunk mean error of one lead bucket and local hour (None = not learned yet)."""
@@ -854,6 +871,80 @@ class ForecastVerifier:
             temp["n"] >= ANALOG_MIN_SAMPLES and temp["err_analog"] < temp["err_model"]
         ) else 0.0
         return w_rain, w_temp
+
+    # ------------------------------------------------- diurnal persistence
+    def _persistence(self, model: str) -> dict[str, Any]:
+        p = self._model(model).setdefault("persistence", {})
+        p.setdefault("pending", {})
+        p.setdefault("last_record", None)
+        p.setdefault("n", 0.0)
+        p.setdefault("err_ref", 0.0)
+        p.setdefault("err_model", 0.0)
+        return p
+
+    def record_persistence(self, pairs: list, now: datetime | None = None, model: str = MOS_DEFAULT_MODEL) -> bool:
+        """Store forecast and persistence temperatures for later hours (once per hour).
+
+        pairs: (target ISO hour, lead, forecast temp, persistence temp).
+        """
+        now = now or dt_util.utcnow()
+        hour0 = dt_util.as_utc(now).replace(minute=0, second=0, microsecond=0).isoformat()
+        p = self._persistence(model)
+        if p["last_record"] == hour0:
+            return False
+        for target, lead, model_t, ref_t in pairs:
+            if 1 <= int(lead) <= ANALOG_MAX_LEAD and model_t is not None and ref_t is not None:
+                p["pending"].setdefault(target, []).append([float(model_t), float(ref_t)])
+        p["last_record"] = hour0
+        self._save()
+        return True
+
+    def verify_persistence(self, measured_temp: float, now: datetime | None = None, model: str = MOS_DEFAULT_MODEL) -> int:
+        """Compare forecast and persistence for this hour with the measurement (one checked hour)."""
+        now = dt_util.as_utc(now or dt_util.utcnow())
+        p = self._persistence(model)
+        err_ref = err_model = 0.0
+        verified = 0
+        for key in list(p["pending"]):
+            try:
+                age = now - datetime.fromisoformat(key)
+            except ValueError:
+                p["pending"].pop(key, None)
+                continue
+            if age < timedelta(0):
+                continue
+            entries = p["pending"].pop(key)
+            if age > timedelta(minutes=30):
+                continue  # not verified within the hour: dropped
+            for model_t, ref_t in entries:
+                err_model += abs(float(measured_temp) - model_t)
+                err_ref += abs(float(measured_temp) - ref_t)
+                verified += 1
+        if verified:
+            p["n"] += 1
+            p["err_ref"] += err_ref / verified
+            p["err_model"] += err_model / verified
+            if p["n"] > ANALOG_MAX_N:
+                for k in ("n", "err_ref", "err_model"):
+                    p[k] /= 2
+            self._save()
+        return verified
+
+    def persistence_weight(self, model: str = MOS_DEFAULT_MODEL) -> float:
+        """Weight of the diurnal persistence in the temperature (0 until proven)."""
+        p = self._persistence(model)
+        if p["n"] < ANALOG_MIN_SAMPLES or p["err_ref"] >= p["err_model"]:
+            return 0.0
+        return round(min(PERSISTENCE_MAX_WEIGHT, p["err_model"] / (p["err_model"] + p["err_ref"])), 3)
+
+    def persistence_summary(self, model: str = MOS_DEFAULT_MODEL) -> dict[str, Any]:
+        p = self._persistence(model)
+        n = p["n"]
+        return {
+            "samples": round(n),
+            "mae_persistence": round(p["err_ref"] / n, 3) if n else None,
+            "mae_forecast": round(p["err_model"] / n, 3) if n else None,
+        }
 
     def analog_summary(self, model: str = MOS_DEFAULT_MODEL) -> dict[str, Any]:
         a = self._analog(model)

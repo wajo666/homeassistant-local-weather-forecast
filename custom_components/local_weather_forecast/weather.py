@@ -135,6 +135,7 @@ from .const import (
     PRESSURE_HURRICANE_THRESHOLD,
 )
 from .daily_forecast import DailyForecastGenerator, DailyTemperatureSmoother, today_extremes
+from .diurnal_persistence import diurnal_persistence
 from .forecast_calculator import (
     HourlyForecastGenerator,
     PressureModel,
@@ -2182,6 +2183,14 @@ class LocalWeatherForecastWeather(WeatherEntity):
                     w_rain = 0.0
                 hourly_gen.analog_weights = (w_rain, w_temp)
 
+        if getattr(self, "_station_log", None) is not None and self._analog_enabled():
+            # Yesterday's curve at this station plus today's anomaly
+            hourly_gen.persistence = diurnal_persistence(
+                self._station_log.get, temperature, dt_util.utcnow(), 72
+            )
+            if self._verifier is not None:
+                hourly_gen.persistence_weight = self._verifier.persistence_weight(forecast_model)
+
         if self._verifier is not None:
             verifier = self._verifier
             hourly_gen.temperature_correction = (
@@ -2331,6 +2340,7 @@ class LocalWeatherForecastWeather(WeatherEntity):
             model = self._forecast_model()
             if measured is not None:
                 self._verifier.verify_analog(measured, now, model=model)
+                self._verifier.verify_persistence(measured, now, model=model)
             previous = dt_util.as_utc(now).replace(minute=0, second=0, microsecond=0) - timedelta(hours=1)
             self._verifier.verify_analog_rain(previous, self._hour_wet(previous), model=model)
         self._analog = await self.hass.async_add_executor_job(find_analogs, log.records(), rec)
@@ -2390,6 +2400,10 @@ class LocalWeatherForecastWeather(WeatherEntity):
             attrs["analog_verification_samples"] = summary["temperature_samples"]
         attrs["analog_rain_weight"] = w_rain
         attrs["analog_temperature_weight"] = w_temp
+        if self._verifier is not None:
+            model = self._forecast_model()
+            attrs["persistence_weight"] = self._verifier.persistence_weight(model)
+            attrs["persistence_verification_samples"] = self._verifier.persistence_summary(model)["samples"]
         return attrs
 
     # ------------------------------------------------------------------
@@ -2505,6 +2519,8 @@ class LocalWeatherForecastWeather(WeatherEntity):
             self._verifier.record(model, forecasts, mos_inputs=self._mos_inputs())
             if hourly_gen is not None and hourly_gen.analog_pairs:
                 self._verifier.record_analog(hourly_gen.analog_pairs, model=model)
+            if hourly_gen is not None and getattr(hourly_gen, "persistence_pairs", None):
+                self._verifier.record_persistence(hourly_gen.persistence_pairs, model=model)
         try:
             await self._async_refresh_measured_today()
             self._generate_advanced_daily_forecast(3)

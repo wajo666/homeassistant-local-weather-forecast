@@ -253,3 +253,31 @@ def test_daily_learner_leaves_today_alone_in_the_afternoon():
     out = lr.apply([_day("2026-07-01", 25.0, 15.0), _day("2026-07-02", 25.0, 15.0)], now)
     assert (out[0]["temperature"], out[0]["templow"]) == (25.0, 15.0)
     assert out[1]["temperature"] > 27.5 and out[1]["templow"] < 13.5
+
+
+def test_learned_correction_is_smoothed_across_hours_of_the_day():
+    """Neighbouring hours learned on different days must not step the curve."""
+    from custom_components.local_weather_forecast.verification import ForecastVerifier
+    with patch("custom_components.local_weather_forecast.verification.Store") as store:
+        store.return_value.async_delay_save = Mock()
+        ver = ForecastVerifier(MagicMock(), "e")
+    target = datetime(2026, 12, 11, 10, 0, tzinfo=timezone.utc)
+    hour = dt_util.as_local(target).hour
+    bias = ver._model("enhanced")["bias"]
+    for h, mean in ((hour - 1, 0.0), (hour, 3.0), (hour + 1, -3.0), (hour + 2, 0.0)):
+        bias[f"7-12|{h % 24}"] = {"n": 1000, "mean": mean}
+    a = ver.correction("enhanced", 9, target)
+    b = ver.correction("enhanced", 10, target + timedelta(hours=1))
+    assert abs(a - b) < 2.0, (a, b)        # raw cells differ by 6 °C
+    assert a > 0 > b                         # the learned signs stay
+
+
+def test_single_learned_hour_keeps_its_correction():
+    from custom_components.local_weather_forecast.verification import ForecastVerifier
+    with patch("custom_components.local_weather_forecast.verification.Store") as store:
+        store.return_value.async_delay_save = Mock()
+        ver = ForecastVerifier(MagicMock(), "e")
+    target = datetime(2026, 12, 11, 10, 0, tzinfo=timezone.utc)
+    hour = dt_util.as_local(target).hour
+    ver._model("enhanced")["bias"][f"7-12|{hour}"] = {"n": 1000, "mean": 2.0}
+    assert ver.correction("enhanced", 9, target) > 1.8

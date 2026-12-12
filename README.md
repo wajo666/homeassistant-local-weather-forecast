@@ -423,7 +423,9 @@ mean error (moving average over about 20 days, so it follows the seasons) is
 added once 10 days were checked. Today is corrected only until noon, later its
 measured values rule.
 All forecasts of one lead bucket made for the same hour count as one sample,
-because they are checked against the same weather.
+because they are checked against the same weather. Each hour of the day is
+learned on its own, so the applied correction averages it with the hours
+before and after (1-2-1); the noise of single hours does not step the curve.
 This adapts the forecast to your microclimate and sensor placement. The dew point
 of a corrected hour is kept and its relative humidity recomputed for the
 corrected temperature. Statistics are kept per forecast model and survive
@@ -493,6 +495,23 @@ rules do not.
 | `analog_days` | Days in the station log |
 | `analog_verification_samples` | Checked hours of the analog temperature forecast |
 | `analog_rain_weight` / `analog_temperature_weight` | Current weight of the analog in the forecast (0 or 0.5) |
+
+**Diurnal persistence.** From the same log the temperature of every coming
+hour is also taken as the same hour of the last measured day, shifted by how
+much warmer or colder it is now than 24 hours ago (that shift fades by 10 %
+per hour). It carries the station's own daily shape - desert, tropics, coast,
+valley, sea breeze - that no formula knows. It is checked like the analog
+(100 checked hours, smaller error than the forecast) and then blended in with
+the weight `error of the forecast / (error of the forecast + error of the
+persistence)`, at most 0.8. On a one-year replay of six stations in different
+climates (Central Europe, Atlantic coast, Alpine valley, desert, tropics,
+southern hemisphere) it switched itself on at five of them. Uses the station log, so it is off with
+`enable_analog`.
+
+| Attribute (weather entity) | Meaning |
+|-----------|---------|
+| `persistence_weight` | Current weight of the diurnal persistence in the temperature (0 until proven) |
+| `persistence_verification_samples` | Checked hours |
 
 ### 🎯 Rain Probability MOS
 
