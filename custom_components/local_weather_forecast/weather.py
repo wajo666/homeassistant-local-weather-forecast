@@ -162,8 +162,14 @@ from .verification import ForecastVerifier, rain_mos_features
 
 _LOGGER = logging.getLogger(__name__)
 
+# Below this sun height the solar sensor says nothing about clouds: the sun
+# is often behind buildings, trees or hills, and every sensor reads its worst
+# at grazing light. The last reading from a higher sun is kept for a while.
+SOLAR_CLOUD_MIN_ELEVATION = 10.0  # °
+SOLAR_CLOUD_HOLD = timedelta(hours=3)
+
 # Sky cover carried into the night (see _temperature_cloud_cover)
-NIGHT_CLOUD_MIN_ELEVATION = 10.0  # ° - lower sun gives unreliable sky cover
+NIGHT_CLOUD_MIN_ELEVATION = SOLAR_CLOUD_MIN_ELEVATION
 NIGHT_CLOUD_MAX_AGE = timedelta(hours=15)
 
 # Debounce for pushing forecasts after sensor changes, and periodic push
@@ -738,12 +744,28 @@ class LocalWeatherForecastWeather(WeatherEntity):
         tells whether the sun disc is covered right now (sun between cumulus
         reads clear, a passing cloud reads overcast); the mean over ~20 min
         reflects the fraction of the sky (Duchon & O'Malley 1999).
+
+        With the sun below SOLAR_CLOUD_MIN_ELEVATION the reading is not used:
+        the last value from a higher sun is kept for up to SOLAR_CLOUD_HOLD
+        (a clear afternoon stays clear at sunset), else None (pressure path).
         """
         transparency, theoretical_max = self._solar_transparency(solar_state, sun_state)
         if theoretical_max is not None:
             self._theoretical_max_solar = theoretical_max
         if transparency is None:
             return None
+        elevation = sun_state.attributes.get("elevation") if sun_state is not None else None
+        if not isinstance(elevation, (int, float)) or elevation < SOLAR_CLOUD_MIN_ELEVATION:
+            hold = getattr(self, "_solar_cloud_hold", None)
+            if hold is not None and dt_util.utcnow() - hold[0] <= SOLAR_CLOUD_HOLD:
+                return hold[1]
+            return None
+        cover = self._measured_cloud_cover(solar_state, transparency)
+        self._solar_cloud_hold = (dt_util.utcnow(), cover)
+        return cover
+
+    def _measured_cloud_cover(self, solar_state, transparency: float) -> float:
+        """Sensor's own cloud cover, else Kasten & Czeplak from the 20-min mean index."""
         measured = _sensor_cloud_coverage(solar_state)
         if measured is not None:
             return measured
@@ -1319,7 +1341,7 @@ class LocalWeatherForecastWeather(WeatherEntity):
         if solar_sensor_id and self.hass.states.is_state('sun.sun', 'above_horizon'):
             cloud_cover = self._solar_cloud_cover(_cache['solar'], _cache['sun'])
             if cloud_cover is not None:
-                # Oktas (NWS sky cover): 0-2 sunny, 3-5 partly cloudy, 6-8 cloudy
+                # Oktas: 0-2 sunny, 3-6 partly cloudy, 7-8 cloudy
                 solar_cloudiness = cloud_cover_to_condition(cloud_cover)
                 _LOGGER.debug(
                     f"Weather: SOLAR → {solar_cloudiness} "

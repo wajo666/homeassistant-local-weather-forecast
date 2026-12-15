@@ -74,3 +74,49 @@ class TestCloudCoverageProperty:
             cc = ent.cloud_coverage
         # mean k ≈ (1 + 0.23) / 2 ≈ 0.61 → broken clouds, not overcast and not clear
         assert 60 <= cc <= 85
+
+
+def _sun_at(ent, elevation, solar_state):
+    sun = SimpleNamespace(state="above_horizon", attributes={"elevation": elevation})
+    ent.hass.states.get.side_effect = lambda eid: sun if eid == "sun.sun" else solar_state
+
+
+class TestLowSun:
+    """Below 10° the sun is often behind buildings, trees or hills, and every
+    sensor reads its worst there, so a low-sun reading says nothing about clouds."""
+
+    def test_low_sun_without_earlier_reading_is_unknown(self):
+        # Sunrise behind a building: 9 W/m² of ~30 W/m² clear sky would read overcast
+        ent = _entity(_state("9"))
+        _sun_at(ent, 2.3, _state("9"))
+        assert ent.cloud_coverage is None
+
+    def test_sensor_attribute_ignored_at_low_sun(self):
+        ent = _entity(_state("9", cloud_coverage=96.0))
+        _sun_at(ent, 2.3, _state("9", cloud_coverage=96.0))
+        assert ent.cloud_coverage is None
+
+    def test_low_sun_keeps_the_last_reading_from_higher_sun(self):
+        # Clear afternoon, then the sun sets behind a building
+        ent = _entity(_state("250"))
+        assert ent.cloud_coverage == 0
+        _sun_at(ent, 4.0, _state("9"))
+        assert ent.cloud_coverage == 0
+
+    def test_kept_reading_expires(self):
+        from datetime import timedelta
+        from homeassistant.util import dt as dt_util
+        from custom_components.local_weather_forecast import weather as wmod
+
+        ent = _entity(_state("9"))
+        ent._solar_cloud_hold = (dt_util.utcnow() - wmod.SOLAR_CLOUD_HOLD - timedelta(minutes=1), 0.0)
+        _sun_at(ent, 4.0, _state("9"))
+        assert ent.cloud_coverage is None
+
+    def test_low_sun_readings_do_not_enter_the_mean(self):
+        # The 20-minute mean after the sun climbs past 10° holds only readings from above 10°
+        ent = _entity(_state("9"))
+        _sun_at(ent, 8.0, _state("9"))
+        ent.cloud_coverage
+        _sun_at(ent, 17.4, _state("250"))
+        assert ent.cloud_coverage == 0

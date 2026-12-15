@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **`cloudy` after sunrise and before sunset on clear days** — the solar sensor was used down to ~1° of sun, when the sun is usually behind buildings, trees or hills and only sky light reaches the sensor, so a clear sky read overcast (and the first forecast hours followed it). The sensor is now used with the sun at least 10° high; below that the last value from a higher sun is kept for up to 3 hours, else the pressure guess is used
+
+### Changed
+- **`cloudy` only for a nearly closed sky** — from the solar sensor, 6 oktas (~75 % cloud) showed `cloudy`, the fully grey icon, while the sun still shone between the clouds. HA has three sky states for five WMO classes; now 0–2 oktas → `sunny`, 3–6 → `partlycloudy`, 7–8 (≥ ~81 %) → `cloudy`
+
 ## [3.4.0] - 2026-12-12
 
 ### Fixed

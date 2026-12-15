@@ -372,15 +372,17 @@ def cloud_cover_from_clear_sky_index(clear_sky_index: float) -> float:
 
 
 def cloud_cover_to_condition(cloud_cover: float) -> str:
-    """HA sky condition from cloud cover, by oktas (NWS sky cover terms).
+    """HA sky condition from cloud cover, by oktas.
 
-    0-2 oktas (sunny / mostly sunny) → "sunny", 3-5 oktas (partly cloudy) →
-    "partlycloudy", 6-8 oktas (mostly cloudy / overcast) → "cloudy".
+    HA has three sky states for five WMO sky cover classes, and its "cloudy"
+    icon is a fully grey sky, so it is kept for a nearly closed sky:
+    0-2 oktas (clear, few) → "sunny", 3-6 oktas (scattered, broken) →
+    "partlycloudy", 7-8 oktas (nearly closed, overcast) → "cloudy".
     """
     oktas = cloud_cover / 12.5
     if oktas < 2.5:
         return "sunny"
-    if oktas < 5.5:
+    if oktas < 6.5:
         return "partlycloudy"
     return "cloudy"
 

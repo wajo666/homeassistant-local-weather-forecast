@@ -209,13 +209,14 @@ The current condition is decided in this order; the first step that applies wins
   - Clear-sky radiation for the sun height, altitude and date (Ineichen & Perez 2002, Linke turbidity 3)
   - Clear-sky index k = measured / clear-sky radiation, averaged over 20 minutes (one reading only shows whether the sun disc is covered right now)
   - Cloud cover from k by Kasten & Czeplak (1980); k ≥ 0.85 counts as clear (haze and sensor calibration)
-- Condition by oktas (eighths of sky, NWS sky cover terms):
-  - 0-2 oktas → `sunny`
-  - 3-5 oktas → `partlycloudy`
-  - 6-8 oktas → `cloudy`
+- Condition by oktas (eighths of sky). HA has three sky states for five WMO classes; its `cloudy` icon is a fully grey sky, so it is kept for a nearly closed sky:
+  - 0-2 oktas (clear, few) → `sunny`
+  - 3-6 oktas (scattered, broken) → `partlycloudy`
+  - 7-8 oktas (nearly closed, overcast) → `cloudy`
 - The measurement is used as it is; pressure and humidity do not change it
+- Only with the sun at least 10° high: lower, the sun is often behind buildings, trees or hills and every sensor reads its worst. Below 10° the last value from a higher sun is kept for up to 3 hours (a clear afternoon stays clear at sunset); with none (morning) the pressure guess below is used
 
-**Without solar data (no sensor, or night):** a rough pressure guess — there is no WMO rule mapping pressure to sky condition. With a rain sensor the low-pressure ranges show `cloudy` and the sensor decides about precipitation:
+**Without solar data (no sensor, night, or sun below 10° with no recent reading):** a rough pressure guess — there is no WMO rule mapping pressure to sky condition. With a rain sensor the low-pressure ranges show `cloudy` and the sensor decides about precipitation:
 - <990 hPa → `pouring` (or `snowy` / `snowy-rainy` by wet-bulb temperature)
 - 990-1000 hPa → `rainy` (or snow/sleet)
 - 1000-1013 hPa → `cloudy`

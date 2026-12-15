@@ -334,7 +334,7 @@ class TestClearSkyAndCloudCover:
     @pytest.mark.parametrize(
         "cover, condition",
         [(0, "sunny"), (31, "sunny"), (32, "partlycloudy"), (68, "partlycloudy"),
-         (69, "cloudy"), (100, "cloudy")],
+         (75, "partlycloudy"), (81, "partlycloudy"), (82, "cloudy"), (100, "cloudy")],
     )
     def test_oktas_to_condition(self, cover, condition):
         from custom_components.local_weather_forecast.calculations import cloud_cover_to_condition
