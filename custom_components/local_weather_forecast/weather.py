@@ -55,9 +55,11 @@ from homeassistant.helpers.event import (
     async_track_time_change,
     async_track_time_interval,
 )
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.util import dt as dt_util
 
 from . import solar
+from .turbidity import DEFAULT_LINKE_TURBIDITY, TurbidityClimatology
 from .calculations import (
     classify_precipitation_type,
     calculate_apparent_temperature,
@@ -384,6 +386,23 @@ class LocalWeatherForecastWeather(WeatherEntity):
         # the measured temperature, then the new forecast is recorded.
         self._verifier = ForecastVerifier(self.hass, self._entry.entry_id)
         await self._verifier.async_load()
+
+        # Clear-sky turbidity: monthly values of the station's grid cell,
+        # fetched once (NASA POWER) and stored; TL 3 until then or offline
+        self._turbidity = TurbidityClimatology(self.hass)
+        await self._turbidity.async_load()
+        latitude, longitude = self.hass.config.latitude, self.hass.config.longitude
+        if latitude is not None and longitude is not None:
+            self._turbidity.set_location(latitude, longitude)
+            if self._turbidity.needs_fetch(latitude, longitude):
+                self._entry.async_create_background_task(
+                    self.hass,
+                    self._turbidity.async_fetch(
+                        async_get_clientsession(self.hass), latitude, longitude,
+                        self.hass.config.elevation or 0,
+                    ),
+                    "lwf_turbidity_fetch",
+                )
 
         # Analog forecast: hourly station log, filled once from the recorder
         if self._analog_enabled():
@@ -867,7 +886,7 @@ class LocalWeatherForecastWeather(WeatherEntity):
                 calculate_theoretical_max_solar_radiation(
                     solar_elevation_deg=float(elevation_deg),
                     elevation_m=elevation_m,
-                    linke_turbidity=3.0,
+                    linke_turbidity=self._linke_turbidity(),
                 ),
                 elevation_m,
             )
@@ -1275,6 +1294,13 @@ class LocalWeatherForecastWeather(WeatherEntity):
                 )
         return None
 
+    def _linke_turbidity(self) -> float:
+        """Linke turbidity for today at the station (monthly climatology or 3)."""
+        climatology = getattr(self, "_turbidity", None)
+        if climatology is None:
+            return DEFAULT_LINKE_TURBIDITY
+        return climatology.value(dt_util.now())
+
     def _solar_transparency(self, solar_state, sun_state) -> tuple[float | None, float | None]:
         """(transparency 0-1, theoretical max W/m²) from the solar sensor.
 
@@ -1298,7 +1324,7 @@ class LocalWeatherForecastWeather(WeatherEntity):
         theoretical_max = calculate_theoretical_max_solar_radiation(
             solar_elevation_deg=sun_state.attributes.get("elevation", 0),
             elevation_m=self.hass.config.elevation or 0,
-            linke_turbidity=3.0,
+            linke_turbidity=self._linke_turbidity(),
         )
         if theoretical_max < 10:
             return None, theoretical_max
@@ -1957,6 +1983,7 @@ class LocalWeatherForecastWeather(WeatherEntity):
         # This ensures EXACT synchronization (Python math.sin/exp vs Jinja2 approximations)
         if self._theoretical_max_solar is not None:
             attrs["theoretical_max_solar"] = round(self._theoretical_max_solar, 1)
+            attrs["linke_turbidity"] = round(self._linke_turbidity(), 2)
 
         attrs["attribution"] = "Local Weather Forecast based on Zambretti and Negretti-Zambra algorithms"
 

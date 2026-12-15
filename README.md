@@ -5,7 +5,7 @@
 
 ## 🌤️ Offline Weather Forecasting Without External APIs
 
-Get 3-day weather forecasts using only your local sensors. No cloud services, no API keys, no external dependencies.
+Get 3-day weather forecasts using only your local sensors. No cloud services, no API keys, no external dependencies. The only network request is optional and one-off: the clear-sky haze climatology of your area (see Sky condition).
 
 **Developer:** [@wajo666](https://github.com/wajo666) | Inspired by [@HAuser1234](https://github.com/HAuser1234)'s original work
 
@@ -14,7 +14,7 @@ Get 3-day weather forecasts using only your local sensors. No cloud services, no
 ## ✨ Key Features
 
 - 🎯 **Local Forecasts** - Works with basic sensors (pressure + temperature + humidity)
-- 🔌 **100% Offline** - No internet connection required
+- 🔌 **Offline** - No internet connection required (one optional request at first start fetches the haze climatology of your area; without it a fixed value is used)
 - 📅 **3-Day Forecast** - Hourly (24h) + Daily (3 days)
 - 🌍 **Multi-language** - Auto-detects Home Assistant UI language (EN, DE, SK, IT, EL)
 - 🔄 **Auto Unit Conversion** - Use any units (°F, inHg, mph, km/h, etc.)
@@ -206,7 +206,8 @@ The current condition is decided in this order; the first step that applies wins
 
 **With a solar radiation sensor (daytime):**
 - Cloud cover: the sensor's own `cloud_coverage` attribute if it has one, otherwise estimated:
-  - Clear-sky radiation for the sun height, altitude and date (Ineichen & Perez 2002, Linke turbidity 3)
+  - Clear-sky radiation for the sun height, altitude and date (Ineichen & Perez 2002) with the Linke turbidity (haze) of the month at your location
+  - The turbidity comes from the NASA POWER clear-sky climatology (CERES, 2001 to date) of your 1° grid cell: fetched once at first start (only the centre of the cell is sent, not your location), fitted to 12 monthly values, stored and used offline. Without network or on any error a fixed turbidity 3 is used and the fetch is tried again at the next start. In central Europe this gives ~2.9 in winter and ~4.7 in summer; hazy, humid or dusty climates get higher values, so a clear day is not read as partly cloudy. Attribute `linke_turbidity` shows the value in use. Data: NASA Langley Research Center (LaRC) POWER Project
   - Clear-sky index k = measured / clear-sky radiation, averaged over 20 minutes (one reading only shows whether the sun disc is covered right now)
   - Clear sky: k at least 0.75 (like the Cumulus MX sunshine threshold, a margin for haze and model or sensor error up to ~25 %) and steady over the 20 minutes
   - Sun between clouds: k reached 0.75 at times but varies (a clear sky follows the clear-sky curve smoothly, simplified shape test of Reno & Hansen 2016) → partly cloudy, 3-6 oktas
