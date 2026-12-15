@@ -65,6 +65,7 @@ from .calculations import (
     calculate_sea_level_pressure,
     calculate_theoretical_max_solar_radiation,
     cloud_cover_from_clear_sky_index,
+    sky_cover_from_clear_sky_indices,
     cloud_cover_to_condition,
     calculate_uv_index_from_solar_radiation,
     calculate_visibility_from_humidity,
@@ -782,8 +783,7 @@ class LocalWeatherForecastWeather(WeatherEntity):
         ][-200:]
         if not recent:
             recent = [transparency]
-        mean_index = sum(min(k, 1.2) for k in recent) / len(recent)
-        return cloud_cover_from_clear_sky_index(mean_index)
+        return sky_cover_from_clear_sky_indices(recent)
 
     @property
     def native_visibility(self) -> float | None:

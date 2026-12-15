@@ -323,7 +323,7 @@ class TestClearSkyAndCloudCover:
 
     @pytest.mark.parametrize(
         "k, low, high",
-        [(1.1, 0, 0), (0.85, 0, 0), (0.75, 50, 65), (0.5, 80, 90), (0.2, 100, 100)],
+        [(1.1, 0, 0), (0.75, 0, 0), (0.7, 45, 55), (0.5, 75, 85), (0.2, 95, 100)],
     )
     def test_kasten_czeplak(self, k, low, high):
         from custom_components.local_weather_forecast.calculations import (

@@ -262,6 +262,14 @@ CONFIDENCE_HIGH: Final = "high"
 WINDY_MEAN_SPEED_MIN: Final = 10.8  # m/s
 WINDY_GUST_SPEED_MIN: Final = 17.2  # m/s
 
-CLEAR_SKY_INDEX_CLEAR: Final = 0.85
+# 0.75 like Cumulus MX's sunshine threshold (75 % of the theoretical maximum):
+# haze (Linke turbidity up to ~5 at 18° sun) or a model/sensor error up to
+# ~25 % must not turn a clear sky partly cloudy - Kasten & Czeplak is steep
+# near k = 1 (k 0.85 → 0 %, k 0.80 → 47 % when clear was 0.85).
+CLEAR_SKY_INDEX_CLEAR: Final = 0.75
+# Steady sky: lowest/highest k in the window at least this (5th/95th
+# percentile). A clear sky follows the clear-sky curve smoothly; sun between
+# clouds jumps (shape test of Reno & Hansen 2016, simplified).
+CLEAR_SKY_INDEX_STEADY: Final = 0.85
 # Time window for the mean clear-sky index (Duchon & O'Malley 1999: 21 min)
 CLEAR_SKY_INDEX_WINDOW_MIN: Final = 20

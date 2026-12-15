@@ -120,3 +120,54 @@ class TestLowSun:
         ent.cloud_coverage
         _sun_at(ent, 17.4, _state("250"))
         assert ent.cloud_coverage == 0
+
+
+def _feed(ks, elevation=17.4):
+    """Readings spread over the last 18 minutes, as clear-sky index k values."""
+    from datetime import timedelta
+    from homeassistant.util import dt as dt_util
+    from custom_components.local_weather_forecast.calculations import (
+        calculate_theoretical_max_solar_radiation,
+    )
+
+    clear = calculate_theoretical_max_solar_radiation(
+        solar_elevation_deg=elevation, elevation_m=300, linke_turbidity=3.0
+    )
+    now = dt_util.utcnow()
+    step = 18 / max(1, len(ks) - 1)
+    ent = None
+    cover = None
+    for i, k in enumerate(ks):
+        st = SimpleNamespace(
+            state=str(k * clear), attributes={"unit_of_measurement": "W/m²"},
+            last_updated=now - timedelta(minutes=18 - i * step),
+        )
+        if ent is None:
+            ent = _entity(st)
+        _sun_at(ent, elevation, st)
+        cover = ent.cloud_coverage
+    return cover
+
+
+class TestSkyFromLevelAndSteadiness:
+    """Clear sky: high and steady. Sun between clouds: high moments, varying.
+    Overcast: never high. Haze or a model/sensor error up to ~25 % stays clear."""
+
+    def test_steady_hazy_clear_sky_is_clear(self):
+        # Clear sky in haze reads ~0.78 of the model (Linke turbidity 5 at 18°)
+        assert _feed([0.78, 0.79, 0.78, 0.77, 0.78, 0.79, 0.78]) == 0
+
+    def test_sun_between_clouds_with_high_mean_is_partly_cloudy(self):
+        cover = _feed([1.0, 1.0, 1.0, 0.3, 1.0, 1.0, 1.0, 1.0, 0.3, 1.0])
+        assert 37.5 <= cover <= 75
+
+    def test_mostly_shaded_with_sun_breaks_is_partly_cloudy(self):
+        cover = _feed([0.25, 0.25, 1.0, 0.25, 0.25, 0.25, 1.0, 0.25, 0.25, 0.25])
+        assert 37.5 <= cover <= 75
+
+    def test_steady_overcast_is_cloudy(self):
+        assert _feed([0.3, 0.32, 0.29, 0.31, 0.3, 0.28, 0.3]) >= 82
+
+    def test_dim_varying_overcast_stays_cloudy(self):
+        # Thickness of an overcast varies too, but the sun never shines through
+        assert _feed([0.1, 0.2, 0.12, 0.25, 0.1, 0.18, 0.11]) >= 82

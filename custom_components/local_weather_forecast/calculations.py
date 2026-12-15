@@ -7,6 +7,7 @@ from typing import Optional
 
 from .const import (
     CLEAR_SKY_INDEX_CLEAR,
+    CLEAR_SKY_INDEX_STEADY,
     COMFORT_VERY_COLD,
     COMFORT_COLD,
     COMFORT_COOL,
@@ -353,7 +354,7 @@ def cloud_cover_from_clear_sky_index(clear_sky_index: float) -> float:
     Kasten & Czeplak (1980): k = 1 - 0.75 · (N/8)^3.4, inverted for N.
     k is first divided by CLEAR_SKY_INDEX_CLEAR: a clear sky measures below
     the model when the air is hazier than the assumed turbidity or the sensor
-    (e.g. lux converted to W/m²) reads a little low, so k >= 0.85 is clear.
+    (e.g. lux converted to W/m²) reads a little low, so k >= 0.75 is clear.
     Use a time-averaged k: an instantaneous value only says whether the sun
     disc is covered right now.
 
@@ -369,6 +370,30 @@ def cloud_cover_from_clear_sky_index(clear_sky_index: float) -> float:
     if k <= 0.25:
         return 100.0
     return 100.0 * ((1.0 - k) / 0.75) ** (1 / 3.4)
+
+
+def sky_cover_from_clear_sky_indices(indices: list[float]) -> float:
+    """Cloud cover (0-100 %) from the clear-sky indices of the last ~20 minutes.
+
+    Level and steadiness together (Cumulus MX sunshine threshold, simplified
+    clear-sky shape test of Reno & Hansen 2016):
+    - high (mean >= CLEAR_SKY_INDEX_CLEAR) and steady → clear, 0 %
+    - the sun shone fully at times (95th percentile >= CLEAR_SKY_INDEX_CLEAR)
+      but k varies → sun between clouds: partly cloudy (3-6 oktas)
+    - otherwise Kasten & Czeplak from the mean (an overcast varies in
+      thickness too, but the sun never shines through it)
+    With fewer than 3 readings steadiness is unknown and only the level counts.
+    """
+    ks = sorted(min(max(0.0, k), 1.2) for k in indices)
+    mean = sum(ks) / len(ks)
+    cover = cloud_cover_from_clear_sky_index(mean)
+    if len(ks) < 3:
+        return cover
+    low, high = ks[len(ks) // 20], ks[-1 - len(ks) // 20]
+    steady = high > 0 and low / high >= CLEAR_SKY_INDEX_STEADY
+    if high >= CLEAR_SKY_INDEX_CLEAR and not steady:
+        return min(max(cover, 37.5), 75.0)
+    return cover
 
 
 def cloud_cover_to_condition(cloud_cover: float) -> str:

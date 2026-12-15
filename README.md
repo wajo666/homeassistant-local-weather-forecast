@@ -208,7 +208,9 @@ The current condition is decided in this order; the first step that applies wins
 - Cloud cover: the sensor's own `cloud_coverage` attribute if it has one, otherwise estimated:
   - Clear-sky radiation for the sun height, altitude and date (Ineichen & Perez 2002, Linke turbidity 3)
   - Clear-sky index k = measured / clear-sky radiation, averaged over 20 minutes (one reading only shows whether the sun disc is covered right now)
-  - Cloud cover from k by Kasten & Czeplak (1980); k ≥ 0.85 counts as clear (haze and sensor calibration)
+  - Clear sky: k at least 0.75 (like the Cumulus MX sunshine threshold, a margin for haze and model or sensor error up to ~25 %) and steady over the 20 minutes
+  - Sun between clouds: k reached 0.75 at times but varies (a clear sky follows the clear-sky curve smoothly, simplified shape test of Reno & Hansen 2016) → partly cloudy, 3-6 oktas
+  - Otherwise cloud cover from the mean k by Kasten & Czeplak (1980); an overcast varies in thickness too, but the sun never shines through it
 - Condition by oktas (eighths of sky). HA has three sky states for five WMO classes; its `cloudy` icon is a fully grey sky, so it is kept for a nearly closed sky:
   - 0-2 oktas (clear, few) → `sunny`
   - 3-6 oktas (scattered, broken) → `partlycloudy`
@@ -291,7 +293,7 @@ Result: CLEAR-NIGHT 🌙
 
 **Example 6: Windy day - Pressure 1015 hPa, wind 12.5 m/s**
 ```
-4. Sky: 550 W/m² (clear sky 700) → k 0.79 → ~50 % cloud (4 oktas) → "partlycloudy"
+4. Sky: 450 W/m² (clear sky 700), steady → k 0.64 → ~62 % cloud (5 oktas) → "partlycloudy"
 5. Wind: mean 12.5 m/s ≥ 10.8 → "partlycloudy" becomes "windy"
 
 Result: WINDY 💨
