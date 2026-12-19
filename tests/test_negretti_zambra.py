@@ -591,3 +591,31 @@ def test_summer_adjustment_high_pressure_falling(mock_datetime):
     assert 0 <= num <= 25
     assert len(text) > 0
 
+
+
+def _negretti_code_in_month(month: int, hemisphere: str = "north") -> int:
+    """Negretti code for rising pressure at 1000 hPa, calm, in the given month."""
+    with patch("custom_components.local_weather_forecast.negretti_zambra.datetime") as mock_dt:
+        mock_dt.now.return_value = datetime(2025, month, 15, 12, 0)
+        return calculate_negretti_zambra_forecast(
+            1000.0, 2.5, [0, 0.0, "N", 0], 1, 0, hemisphere
+        )[1]
+
+
+def test_summer_is_april_to_september():
+    """Summer (instruction card of the instrument) is April-September inclusive."""
+    winter = _negretti_code_in_month(1)
+    summer = _negretti_code_in_month(7)
+    assert winter != summer
+    for month in (4, 9):
+        assert _negretti_code_in_month(month) == summer
+    for month in (3, 10):
+        assert _negretti_code_in_month(month) == winter
+
+
+def test_summer_is_october_to_march_in_south():
+    """Southern hemisphere: the seasons are flipped."""
+    assert _negretti_code_in_month(3, "south") == _negretti_code_in_month(1, "south")
+    assert _negretti_code_in_month(10, "south") == _negretti_code_in_month(12, "south")
+    assert _negretti_code_in_month(4, "south") == _negretti_code_in_month(7, "south")
+    assert _negretti_code_in_month(1, "south") != _negretti_code_in_month(7, "south")

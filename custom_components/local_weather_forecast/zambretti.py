@@ -60,7 +60,7 @@ def calculate_zambretti_forecast(
 
     # Get current month for season adjustment
     current_month = datetime.now().month
-    is_summer = 2 < current_month < 11  # northern summer (March-October)
+    is_summer = 4 <= current_month <= 9  # northern summer (April-September)
     if hemisphere == "south":
         is_summer = not is_summer
 

@@ -65,9 +65,10 @@ def calculate_negretti_zambra_forecast(
     steady_opt = [25, 25, 25, 25, 25, 25, 23, 23, 22, 18, 15, 13, 10, 4, 1, 1, 0, 0, 0, 0, 0, 0]
     fall_opt = [25, 25, 25, 25, 25, 25, 25, 25, 23, 23, 21, 20, 17, 14, 7, 3, 1, 1, 1, 0, 0, 0]
 
-    # Determine season and trend (northern summer = March-October; flipped south)
+    # Determine season and trend (northern summer = April-September as on the
+    # instrument's instruction card; flipped south)
     current_month = datetime.now().month
-    is_summer = 2 < current_month < 11
+    is_summer = 4 <= current_month <= 9
     if hemisphere_numeric == 0:
         is_summer = not is_summer
 

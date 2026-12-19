@@ -650,35 +650,23 @@ class TestSeasonalIconMapping:
                 f"Night=clear-night should give Day=sunny, got {condition_day}"
 
     @patch('custom_components.local_weather_forecast.zambretti.datetime')
-    def test_season_boundary_march_november(self, mock_datetime):
-        """Test season boundaries at March (2 < month < 11)."""
+    def test_season_boundary_april_september(self, mock_datetime):
+        """Summer is April-September inclusive (4 <= month <= 9)."""
         p0 = 1010.0
         pressure_change = 0.5  # Steady
         wind_data = [0, 0.0, "N", 0]
         lang_index = 1
 
-        # February - WINTER (steady -1)
-        mock_datetime.now.return_value = datetime(2025, 2, 15, 12, 0)
-        result_feb = calculate_zambretti_forecast(p0, pressure_change, wind_data, lang_index)
-        text_feb, num_feb, letter_feb = result_feb
+        def letter_in(month):
+            mock_datetime.now.return_value = datetime(2025, month, 15, 12, 0)
+            return calculate_zambretti_forecast(p0, pressure_change, wind_data, lang_index)[2]
 
-        # March - SUMMER (no steady adjustment)
-        mock_datetime.now.return_value = datetime(2025, 3, 15, 12, 0)
-        result_mar = calculate_zambretti_forecast(p0, pressure_change, wind_data, lang_index)
-        text_mar, num_mar, letter_mar = result_mar
-
-        # November - WINTER (steady -1)
-        mock_datetime.now.return_value = datetime(2025, 11, 15, 12, 0)
-        result_nov = calculate_zambretti_forecast(p0, pressure_change, wind_data, lang_index)
-        text_nov, num_nov, letter_nov = result_nov
-
-        # February and November should be same (both winter)
-        assert letter_feb == letter_nov, \
-            f"Feb and Nov should both be winter: Feb={letter_feb}, Nov={letter_nov}"
-
-        # March should be different from Feb (summer starts)
-        assert letter_mar != letter_feb, \
-            f"March should differ from Feb: Feb={letter_feb}, Mar={letter_mar}"
+        # March and October are winter (steady -1), like February and November
+        assert letter_in(3) == letter_in(2)
+        assert letter_in(10) == letter_in(11)
+        # April and September are summer (no steady adjustment)
+        assert letter_in(4) == letter_in(9)
+        assert letter_in(4) != letter_in(3), "April (summer) should differ from March (winter)"
 
 
 @patch('custom_components.local_weather_forecast.zambretti.datetime')
@@ -860,3 +848,31 @@ def test_summer_adjustment_moderate_pressure_rising(mock_datetime):
     assert isinstance(num, int)
     assert 0 <= num <= 25
     assert len(text) > 0
+
+
+def _zambretti_code_in_month(month: int, hemisphere: str = "north") -> int:
+    """Zambretti code for rising pressure at 1010 hPa, calm, in the given month."""
+    with patch("custom_components.local_weather_forecast.zambretti.datetime") as mock_dt:
+        mock_dt.now.return_value = datetime(2025, month, 15, 12, 0)
+        return calculate_zambretti_forecast(
+            1010.0, 2.5, [0, 0.0, "N", 0], 1, hemisphere
+        )[1]
+
+
+def test_summer_is_april_to_september():
+    """Summer (instruction card of the instrument) is April-September inclusive."""
+    winter = _zambretti_code_in_month(1)
+    summer = _zambretti_code_in_month(7)
+    assert winter != summer
+    for month in (4, 9):
+        assert _zambretti_code_in_month(month) == summer
+    for month in (3, 10):
+        assert _zambretti_code_in_month(month) == winter
+
+
+def test_summer_is_october_to_march_in_south():
+    """Southern hemisphere: the seasons are flipped."""
+    assert _zambretti_code_in_month(3, "south") == _zambretti_code_in_month(1, "south")
+    assert _zambretti_code_in_month(10, "south") == _zambretti_code_in_month(12, "south")
+    assert _zambretti_code_in_month(4, "south") == _zambretti_code_in_month(7, "south")
+    assert _zambretti_code_in_month(1, "south") != _zambretti_code_in_month(7, "south")
