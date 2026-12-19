@@ -157,3 +157,53 @@ class TestWeatherEntityRainTracking:
     def test_unavailable_sensor_not_judged(self):
         ent = self._entity(None)
         assert ent._hour_wet(datetime(2026, 6, 1, 5, tzinfo=timezone.utc)) is None
+
+
+class TestRainLearningCountsHours:
+    """Each verified hour counts once per lead bucket, not once per forecast lead."""
+
+    @staticmethod
+    def _run(v, hours, prob, rained):
+        """Issue a 24 h forecast every hour and verify every hour (rained(i) -> bool)."""
+        for i in range(hours + 24):
+            issue = BASE + timedelta(hours=i)
+            v.record("enhanced", [
+                {"datetime": (issue + timedelta(hours=lead)).isoformat(), "temperature": 15.0,
+                 "precipitation_probability": prob(i)}
+                for lead in range(1, 25)
+            ], now=issue)
+            if i >= 24:
+                v.learn_rain("enhanced", issue, rained(i))
+
+    def test_correlated_leads_do_not_fill_the_minimum(self):
+        # 12 leads of one hour fall into the 13-24 h bucket: 10 dry hours are
+        # 10 samples there, not 120, so the bin is not calibrated yet
+        v = _verifier()
+        self._run(v, 10, lambda i: 60, lambda i: False)
+        assert v.rain_probability("enhanced", 18, 60) == 60
+
+    def test_calibrates_after_enough_hours(self):
+        v = _verifier()
+        self._run(v, 60, lambda i: 60, lambda i: False)
+        assert v.rain_probability("enhanced", 18, 60) < 50
+
+    def test_brier_score_is_a_long_average(self):
+        # 600 good hours, then 5 wrong ones: the score stays near the long-term value
+        v = _verifier()
+        self._run(v, 605, lambda i: 10, lambda i: i >= 600 + 24)
+        summary = v.rain_summary("enhanced")
+        assert summary["brier"] < 0.05
+        assert summary["samples"] == 605 * 24
+
+    def test_counts_stored_per_forecast_are_rescaled(self):
+        # Stores from before this fix counted every lead: 13-24 h has 12 leads
+        v = _verifier()
+        v._data = {"models": {"enhanced": {
+            "pending": {}, "bias": {}, "last_record": None, "bias_version": 2,
+            "pending_rain": {}, "rain": {"13-24|6": {"n": 120.0, "wet": 12.0},
+                                         "_all": {"n": 240, "brier": 0.2, "brier_raw": 0.25}},
+        }}}
+        assert v.rain_probability("enhanced", 18, 60) == 60  # 10 hours: not calibrated
+        stat = v._data["models"]["enhanced"]["rain"]["13-24|6"]
+        assert stat["n"] == pytest.approx(10.0) and stat["wet"] == pytest.approx(1.0)
+        assert v.rain_summary("enhanced")["brier"] == 0.2

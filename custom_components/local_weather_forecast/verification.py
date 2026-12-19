@@ -21,6 +21,7 @@ Enhanced); switching the model starts a fresh calibration.
 """
 from __future__ import annotations
 
+from collections import Counter
 from datetime import datetime, timedelta
 import logging
 import math
@@ -67,9 +68,13 @@ DAILY_TODAY_LAST_HOUR = 12  # today is corrected until noon; later the measured 
 
 
 # Precipitation probability learning
-RAIN_MIN_SAMPLES = 30   # verified predictions per bin before calibrating
-RAIN_SHRINK = 50        # weight of the general probability (pseudo-samples)
-RAIN_MAX_N = 2000       # older samples fade out (counts halved) - seasons change
+# The forecasts of one hour for the leads of one bucket share the outcome, so a
+# verified hour counts once per lead bucket (each lead 1/k of it), not k times
+RAIN_MIN_SAMPLES = 30   # verified hours per bin before calibrating
+RAIN_SHRINK = 50        # weight of the general probability (pseudo-hours)
+RAIN_MAX_N = 500        # hours; older hours fade out (counts halved) - seasons change
+RAIN_BRIER_WINDOW = 500  # the Brier score is a moving average over ~this many hours
+RAIN_VERSION = 2        # 2 = bins counted in hours (1 = every lead counted)
 
 # Pressure persistence learning
 PRESSURE_LEADS = (3, 6, 12, 24)
@@ -141,6 +146,20 @@ def rain_mos_features(
 
 # Starting weights: MOS begins as the raw probability itself
 MOS_START = [0.0, 1.0] + [0.0] * 11
+
+
+def _rain_counts_to_hours(stats: dict[str, dict]) -> None:
+    """Rescale rain bins counted per forecast lead (RAIN_VERSION 1) to hours."""
+    widths = {f"{low}-{high}": high - low + 1 for low, high in LEAD_BUCKETS}
+    for key, stat in stats.items():
+        if key == "_all":
+            # ~one forecast per lead and hour: n / 24 hours of moving average
+            stat.setdefault("hours", round(stat.get("n", 0) / LEAD_BUCKETS[-1][1]))
+            continue
+        width = widths.get(key.split("|")[0])
+        if width and isinstance(stat, dict):
+            stat["n"] = round(stat.get("n", 0.0) / width, 4)
+            stat["wet"] = round(stat.get("wet", 0.0) / width, 4)
 
 
 def lead_bucket(lead_hours: int) -> str | None:
@@ -282,11 +301,15 @@ class ForecastVerifier:
     def _model(self, model: str) -> dict[str, Any]:
         models = self._data.setdefault("models", {})
         m = models.setdefault(
-            model, {"pending": {}, "bias": {}, "last_record": None, "bias_version": BIAS_VERSION}
+            model, {"pending": {}, "bias": {}, "last_record": None, "bias_version": BIAS_VERSION,
+                    "rain_version": RAIN_VERSION}
         )
         m.setdefault("pending_rain", {})
         m.setdefault("rain", {})
         m.setdefault("mos", {})
+        if m.get("rain_version") != RAIN_VERSION:
+            _rain_counts_to_hours(m["rain"])
+            m["rain_version"] = RAIN_VERSION
         return m
 
     def _station(self) -> dict[str, Any]:
@@ -525,22 +548,30 @@ class ForecastVerifier:
             self._learn_rain_mos_hour(lead, samples, bool(rained), model)
         stats: dict[str, dict] = m["rain"]
         total = stats.setdefault("_all", {"n": 0, "brier": 0.0, "brier_raw": 0.0})
+        judged = []
         for entry in entries:
-            lead, raw, shown = entry[0], entry[1], entry[2]
-            bucket = lead_bucket(int(lead))
-            if bucket is None:
-                continue
+            bucket = lead_bucket(int(entry[0]))
+            if bucket is not None:
+                judged.append((bucket, float(entry[1]), float(entry[2])))
+        per_bucket = Counter(bucket for bucket, _raw, _shown in judged)
+        for bucket, raw, shown in judged:
+            share = 1.0 / per_bucket[bucket]
             stat = stats.setdefault(f"{bucket}|{min(9, int(raw // 10))}", {"n": 0.0, "wet": 0.0})
-            stat["n"] += 1
-            stat["wet"] += outcome
+            stat["n"] = round(stat["n"] + share, 4)
+            stat["wet"] = round(stat["wet"] + outcome * share, 4)
             if stat["n"] > RAIN_MAX_N:
                 stat["n"] /= 2
                 stat["wet"] /= 2
-            n = total["n"]
-            alpha = max(0.01, 1.0 / (n + 1))
-            total["brier"] = round(total["brier"] + alpha * ((shown / 100 - outcome) ** 2 - total["brier"]), 4)
-            total["brier_raw"] = round(total["brier_raw"] + alpha * ((raw / 100 - outcome) ** 2 - total["brier_raw"]), 4)
-            total["n"] = n + 1
+        if judged:
+            # one hour = one step of the moving average (its leads averaged)
+            hour_brier = sum((shown / 100 - outcome) ** 2 for _b, _r, shown in judged) / len(judged)
+            hour_brier_raw = sum((raw / 100 - outcome) ** 2 for _b, raw, _s in judged) / len(judged)
+            hours = total.get("hours", 0)
+            alpha = max(1.0 / RAIN_BRIER_WINDOW, 1.0 / (hours + 1))
+            total["brier"] = round(total["brier"] + alpha * (hour_brier - total["brier"]), 4)
+            total["brier_raw"] = round(total["brier_raw"] + alpha * (hour_brier_raw - total["brier_raw"]), 4)
+            total["hours"] = hours + 1
+            total["n"] += len(judged)
         self._save()
         return len(entries)
 
