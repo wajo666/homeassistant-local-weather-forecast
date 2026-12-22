@@ -72,7 +72,7 @@ from .calculations import (
     calculate_uv_index_from_solar_radiation,
     calculate_visibility_from_humidity,
     apply_fog_visibility,
-    classify_fog,
+    classify_fog_held,
     get_atmosphere_stability,
     get_beaufort_number,
     get_comfort_level,
@@ -1353,7 +1353,15 @@ class LocalWeatherForecastWeather(WeatherEntity):
         """Observed fog level (classify_fog) for the current sun conditions."""
         if temp is None or dewpoint is None or humidity is None:
             return None
-        return classify_fog(temp - dewpoint, humidity, wind_speed or 0.0, self._fog_favourable())
+        level = classify_fog_held(
+            temp - dewpoint,
+            humidity,
+            wind_speed or 0.0,
+            self._fog_favourable(),
+            getattr(self, "_fog_prev", None),
+        )
+        self._fog_prev = level
+        return level
 
     def _condition_from_sky_and_models(self, _cache: dict) -> str:
         """PRIORITY 3+: cloudiness from the solar sensor, forecast models, wind."""

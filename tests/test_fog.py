@@ -22,11 +22,28 @@ from custom_components.local_weather_forecast.weather import LocalWeatherForecas
 
 class TestClassifyFog:
     def test_dense(self):
-        assert classify_fog(0.3, 97, 5.0, False) == FOG_LEVEL_DENSE
+        assert classify_fog(0.2, 98.5, 5.0, False) == FOG_LEVEL_DENSE
+
+    def test_dense_needs_near_saturation(self):
+        assert classify_fog(0.3, 97, 5.0, False) == FOG_LEVEL_MIST
 
     def test_fog_needs_light_wind(self):
-        assert classify_fog(0.8, 92, 1.0, False) == FOG_LEVEL_FOG
-        assert classify_fog(0.8, 92, 4.0, False) == FOG_LEVEL_MIST
+        assert classify_fog(0.4, 97.5, 1.0, False) == FOG_LEVEL_FOG
+        assert classify_fog(0.4, 97.5, 4.0, False) == FOG_LEVEL_MIST
+
+    def test_overcast_drizzle_is_mist_not_fog(self):
+        # 2026-12-22: overcast and drizzle, photos showed several km, but
+        # spread 0.7-1.1 °C at RH 92-95.5 % and wind ~1.2 m/s flipped
+        # cloudy <-> fog every few minutes. A humidity sensor (±2-3 %)
+        # cannot tell 93 % from saturation; fog needs RH > 97 %.
+        assert classify_fog(0.97, 93.4, 1.4, True) == FOG_LEVEL_MIST
+        assert classify_fog(0.7, 95.5, 1.4, True) == FOG_LEVEL_MIST
+        assert classify_fog(0.8, 92, 1.0, False) == FOG_LEVEL_MIST
+
+    def test_calm_radiation_fog_still_shown(self):
+        # 2026-12-07 morning: spread 1.2 °C, RH 91.5 %, wind 0.56 m/s,
+        # overcast, fog outside (dense mist shown as fog)
+        assert classify_fog(1.2, 91.5, 0.56, True) == FOG_LEVEL_LIGHT
 
     def test_light_fog_when_favourable(self):
         assert classify_fog(1.2, 91.5, 0.5, True) == FOG_LEVEL_LIGHT
@@ -133,6 +150,36 @@ class TestDaytimeFogCondition:
             "sun": _state("above_horizon", elevation=9.1),
         }
         assert ent._condition_from_fog(cache) == "fog"
+
+
+class TestFogHysteresis:
+    """Fog shown once stays until the air is clearly drier (no flapping)."""
+
+    def _ent(self):
+        ent = _entity(sun_state="below_horizon")
+        ent._fog_prev = None
+        return ent
+
+    def test_fog_holds_just_above_threshold(self):
+        ent = self._ent()
+        assert ent._fog_level(8.0, 7.6, 97.5, 1.0) == FOG_LEVEL_FOG
+        # spread 0.6 °C / RH 96 %: just outside the fog rule, still fog
+        assert ent._fog_level(8.0, 7.4, 96.0, 1.0) == FOG_LEVEL_FOG
+
+    def test_fog_ends_when_clearly_drier(self):
+        ent = self._ent()
+        ent._fog_level(8.0, 7.6, 97.5, 2.0)
+        assert ent._fog_level(8.0, 7.0, 93.0, 2.0) == FOG_LEVEL_MIST
+
+    def test_no_hold_without_previous_fog(self):
+        ent = self._ent()
+        assert ent._fog_level(8.0, 7.4, 96.0, 1.0) == FOG_LEVEL_MIST
+
+    def test_light_fog_holds_in_slight_breeze(self):
+        ent = self._ent()
+        assert ent._fog_level(-2.8, -4.0, 91.5, 0.56) == FOG_LEVEL_LIGHT
+        assert ent._fog_level(-2.8, -4.0, 91.5, 1.3) == FOG_LEVEL_LIGHT
+        assert ent._fog_level(-2.8, -4.0, 91.5, 2.0) == FOG_LEVEL_MIST
 
 
 class TestWmoSplit:

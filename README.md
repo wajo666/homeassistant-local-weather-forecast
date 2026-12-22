@@ -197,9 +197,10 @@ The current condition is decided in this order; the first step that applies wins
 > See [Rain Sensor Setup Guide](#-rain-sensor--setup-guide) above.
 
 #### 3. Fog 🌫️ (WMO: fog < 1 km visibility, mist 1–5 km)
-- Dense fog: dew point spread <0.5°C + RH>95%
-- Fog: spread <1.0°C + RH>90% + wind <3 m/s
+- Dense fog: dew point spread <0.3°C + RH>98%
+- Fog: spread <0.5°C + RH>97% + wind <3 m/s
 - Dense mist (shown as `fog`): spread <1.5°C + RH>90% + wind <1 m/s, at night or when the sun is too weak to burn it off
+- Once shown, fog ends only when the air is clearly drier (spread 0.3 °C higher, RH 1.5 % lower or wind 0.5 m/s stronger than the rule), so a reading wavering at a threshold does not flip `fog` ↔ `cloudy`
 - Mist (spread <4°C + RH>85%) only lowers `visibility`; HA has no mist condition
 
 #### 4. Sky ☀️☁️
@@ -267,7 +268,7 @@ Result: SNOWY-RAINY 🌨️ (rain sensor decides, later steps skipped)
 **Example 3: Night - Foggy, pressure 1010 hPa**
 ```
 2. Rain sensor: no rain
-3. Fog: spread 0.8 °C < 1.0, RH 96 % > 90, wind 1.5 m/s < 3 → "fog"
+3. Fog: spread 0.4 °C < 0.5, RH 97.5 % > 97, wind 1.5 m/s < 3 → "fog"
 
 Result: FOG 🌫️ (later steps skipped)
 ```

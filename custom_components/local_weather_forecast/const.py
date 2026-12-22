@@ -167,16 +167,24 @@ HAIL_GUST_MIN: Final = 15.0  # m/s - Min gust speed to prevent false ratio at li
 # Lightning-rainy detection threshold (Groenemeijer & van Delden 2007)
 
 # Fog detection thresholds (WMO compliant)
-FOG_DEWPOINT_CRITICAL: Final = 0.5  # °C - Dense fog (vis <400m)
-FOG_DEWPOINT_LIKELY: Final = 1.0  # °C - Fog (vis 400-1000m)
-FOG_DEWPOINT_POSSIBLE: Final = 1.5  # °C - Dense mist (night or weak sun)
+# Fog is near-saturated air. A station humidity sensor reads ±2-3 %, so
+# 92-95 % (spread ~1 °C) is also overcast drizzle with km of visibility;
+# fog in breeze needs RH > 97 %. Calm dense mist keeps the wider band.
+FOG_DEWPOINT_CRITICAL: Final = 0.3  # °C - Dense fog (vis <200m)
+FOG_DEWPOINT_FOG: Final = 0.5  # °C - Fog (vis <1km)
+FOG_DEWPOINT_LIKELY: Final = 1.0  # °C - Mist visibility 1 km (interpolation start)
+FOG_DEWPOINT_POSSIBLE: Final = 1.5  # °C - Dense mist (calm, night or weak sun)
 FOG_DEWPOINT_MIST: Final = 4.0  # °C - Mist (vis 1-5km)
-FOG_HUMIDITY_CRITICAL: Final = 95.0  # % - Dense fog threshold
-FOG_HUMIDITY_HIGH: Final = 90.0  # % - Fog threshold
-FOG_HUMIDITY_MEDIUM: Final = 90.0  # % - Fog/mist threshold
+FOG_HUMIDITY_CRITICAL: Final = 98.0  # % - Dense fog threshold
+FOG_HUMIDITY_FOG: Final = 97.0  # % - Fog threshold
+FOG_HUMIDITY_MEDIUM: Final = 90.0  # % - Dense mist threshold
 FOG_HUMIDITY_MIST: Final = 85.0  # % - Mist threshold
 FOG_WIND_CALM: Final = 1.0  # m/s - Very calm (fog forms easily)
 FOG_WIND_LIGHT: Final = 3.0  # m/s - Light wind (fog dissipates)
+# Hysteresis: fog shown once ends only when the air is clearly drier
+FOG_HOLD_SPREAD: Final = 0.3  # °C
+FOG_HOLD_HUMIDITY: Final = 1.5  # %
+FOG_HOLD_WIND: Final = 0.5  # m/s
 
 # Precipitation type thresholds (wet-bulb temperature Tw)
 # Surface rain/snow partitioning follows Tw, not air temperature: falling snow is

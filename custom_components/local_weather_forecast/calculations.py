@@ -20,16 +20,21 @@ from .const import (
     FOG_RISK_MEDIUM,
     FOG_RISK_HIGH,
     FOG_DEWPOINT_CRITICAL,
+    FOG_DEWPOINT_FOG,
     FOG_DEWPOINT_LIKELY,
     FOG_DEWPOINT_MIST,
     FOG_DEWPOINT_POSSIBLE,
+    FOG_HOLD_HUMIDITY,
+    FOG_HOLD_SPREAD,
+    FOG_HOLD_WIND,
     FOG_HUMIDITY_CRITICAL,
-    FOG_HUMIDITY_HIGH,
+    FOG_HUMIDITY_FOG,
     FOG_HUMIDITY_MEDIUM,
     FOG_HUMIDITY_MIST,
     FOG_LEVEL_DENSE,
     FOG_LEVEL_FOG,
     FOG_LEVEL_LIGHT,
+    FOG_LEVELS_CONDITION,
     PRECIP_RAIN_WETBULB_MIN,
     PRECIP_SNOW_WETBULB_MAX,
     FOG_LEVEL_MIST,
@@ -685,7 +690,7 @@ def classify_fog(
     """
     if spread < FOG_DEWPOINT_CRITICAL and humidity > FOG_HUMIDITY_CRITICAL:
         return FOG_LEVEL_DENSE
-    if spread < FOG_DEWPOINT_LIKELY and humidity > FOG_HUMIDITY_HIGH and wind_speed < FOG_WIND_LIGHT:
+    if spread < FOG_DEWPOINT_FOG and humidity > FOG_HUMIDITY_FOG and wind_speed < FOG_WIND_LIGHT:
         return FOG_LEVEL_FOG
     if (
         favourable
@@ -697,6 +702,33 @@ def classify_fog(
     if spread < FOG_DEWPOINT_MIST and humidity > FOG_HUMIDITY_MIST:
         return FOG_LEVEL_MIST
     return None
+
+
+def classify_fog_held(
+    spread: float,
+    humidity: float,
+    wind_speed: float,
+    favourable: bool,
+    previous: Optional[str],
+) -> Optional[str]:
+    """classify_fog with hysteresis for the fog condition.
+
+    Once a level shown as fog (FOG_LEVELS_CONDITION) was observed, it ends only
+    when the air is clearly drier: the rule is re-checked with the spread
+    FOG_HOLD_SPREAD lower, humidity FOG_HOLD_HUMIDITY higher and wind
+    FOG_HOLD_WIND lower. Without it the condition flips fog <-> cloudy every
+    few minutes when a reading wavers around a threshold.
+    """
+    level = classify_fog(spread, humidity, wind_speed, favourable)
+    if level in FOG_LEVELS_CONDITION or previous not in FOG_LEVELS_CONDITION:
+        return level
+    held = classify_fog(
+        spread - FOG_HOLD_SPREAD,
+        humidity + FOG_HOLD_HUMIDITY,
+        max(wind_speed - FOG_HOLD_WIND, 0.0),
+        favourable,
+    )
+    return held if held in FOG_LEVELS_CONDITION else level
 
 
 _FOG_VISIBILITY_CAP_KM = {
