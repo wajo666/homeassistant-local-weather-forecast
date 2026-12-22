@@ -182,6 +182,16 @@ class TestFogHysteresis:
         assert ent._fog_level(-2.8, -4.0, 91.5, 2.0) == FOG_LEVEL_MIST
 
 
+class TestFogHoldUnknownWind:
+    def test_unknown_wind_does_not_start_hold(self):
+        # 2026-12-22 13:24: wind sensor not loaded yet after a restart, read
+        # as calm -> dense mist, then held although the wind was 1.4 m/s
+        ent = _entity(sun_state="below_horizon")
+        ent._fog_prev = None
+        assert ent._fog_level(9.1, 7.8, 91.6, None) == FOG_LEVEL_LIGHT
+        assert ent._fog_level(9.1, 7.8, 91.6, 1.39) == FOG_LEVEL_MIST
+
+
 class TestWmoSplit:
     def test_dense_mist_shown_as_fog_but_not_fog_detected(self):
         from custom_components.local_weather_forecast.const import (

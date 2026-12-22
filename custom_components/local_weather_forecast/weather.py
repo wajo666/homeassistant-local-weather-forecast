@@ -1105,7 +1105,7 @@ class LocalWeatherForecastWeather(WeatherEntity):
 
                             # Same rule as PRIORITY 2 (mist is not fog)
                             fog_also_present = (
-                                self._fog_level(temp, dewpoint, humidity, wind_speed) in FOG_LEVELS_FOG
+                                self._fog_level(temp, dewpoint, humidity, _cache['wind_speed']) in FOG_LEVELS_FOG
                             )
 
                         # Precipitation type by wet-bulb temperature (classify_precipitation_type):
@@ -1278,7 +1278,7 @@ class LocalWeatherForecastWeather(WeatherEntity):
             # visibility (classify_fog). Dense mist (light) needs night or weak
             # sun and is shown as fog: HA has no mist condition.
             wind_speed = _cache['wind_speed'] or 0.0
-            fog_level = self._fog_level(temp, dewpoint, humidity, wind_speed)
+            fog_level = self._fog_level(temp, dewpoint, humidity, _cache['wind_speed'])
 
             if fog_level in FOG_LEVELS_CONDITION:
                 _LOGGER.debug(
@@ -1360,7 +1360,8 @@ class LocalWeatherForecastWeather(WeatherEntity):
             self._fog_favourable(),
             getattr(self, "_fog_prev", None),
         )
-        self._fog_prev = level
+        # Unknown wind is read as calm; such a level must not start a hold
+        self._fog_prev = level if wind_speed is not None else None
         return level
 
     def _condition_from_sky_and_models(self, _cache: dict) -> str:
